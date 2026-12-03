@@ -156,7 +156,7 @@ jobs:
     if: >-
       github.event_name == 'pull_request'
       && github.event.pull_request.user.login == 'dependabot[bot]'
-      && github.repository == 'specialk74/cronotermo-rs'
+      && github.repository == 'specialk74/cronotermo2'
     runs-on: ubuntu-latest
     permissions:
       contents: write # merge

@@ -59,9 +59,9 @@ Installazione (una volta):
 
 ```sh
 mkdir -p ~/cronotermo-rs && cd ~/cronotermo-rs
-curl -fsSLO https://raw.githubusercontent.com/specialk74/cronotermo-rs/main/tools/install-release.sh
+curl -fsSLO https://raw.githubusercontent.com/specialk74/cronotermo2/main/tools/install-release.sh
 chmod +x install-release.sh
-curl -fsSL -o update.env https://raw.githubusercontent.com/specialk74/cronotermo-rs/main/tools/update.env.example
+curl -fsSL -o update.env https://raw.githubusercontent.com/specialk74/cronotermo2/main/tools/update.env.example
 ( crontab -l; echo '*/5 * * * * $HOME/cronotermo-rs/install-release.sh --auto >> $HOME/cronotermo-rs/auto-update.log 2>&1' ) | crontab -
 ```
 
