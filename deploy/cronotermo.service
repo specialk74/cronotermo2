@@ -1,0 +1,16 @@
+[Unit]
+Description=Start CronoTermo Provider (Rust)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+WorkingDirectory=/home/pi/Cronotermo
+ExecStart=/home/pi/Cronotermo/cronotermo
+Environment=PORT=9099
+Environment=DATA_DIR=/home/pi/data
+Environment=APIKEY_FILE=/home/pi/Cronotermo/openweathermap_apikey.txt
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

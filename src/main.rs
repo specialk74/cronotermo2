@@ -1,0 +1,319 @@
+//! Cronotermo: riscrittura in Rust di `app2.py` (Flask).
+//!
+//! Endpoint:
+//! - `POST /predict` `{"value": f, "token": ..}` → `{"prediction": f}`
+//! - `POST /data`    `{"token": t, "value": [v, ..]}` → accoda `<t>.csv`
+//! - `POST /data2`   lista di `{"token", "value"}` → accoda `data.csv`
+//! - `POST /data3`   `{"id": zona, "<col>": v, ..}` → file giornaliero `<zona><AAAA><GGG>.csv`
+//! - `POST /data4`   `{"id": zona, ..}` → accoda `<zona>.csv`
+//! - `GET  /plot[?days=N][&watt]` → pagina HTML con il grafico del giorno
+
+mod config;
+mod plot;
+mod predict;
+mod storage;
+mod weather;
+
+use std::net::SocketAddr;
+use std::path::Path;
+use std::sync::Arc;
+
+use axum::Router;
+use axum::body::Bytes;
+use axum::extract::{Query, State};
+use axum::http::StatusCode;
+use axum::response::{Html, IntoResponse, Json, Response};
+use axum::routing::{get, post};
+use chrono::{Duration, Local};
+use serde_json::{Map, Value, json};
+use tokio::sync::Mutex;
+
+use config::Config;
+use plot::{Chart, Series};
+use predict::LinearModel;
+
+pub struct AppState {
+    config: Config,
+    model: LinearModel,
+    /// Serializza le scritture sui CSV (Flask girava con `threaded=True` senza protezioni).
+    file_lock: Mutex<()>,
+}
+
+impl AppState {
+    pub async fn write_day_row(&self, id: &str, values: &Map<String, Value>) -> std::io::Result<()> {
+        let _guard = self.file_lock.lock().await;
+        let now = Local::now();
+        let path = storage::day_file_path(&self.config.data_dir, id, &now);
+        let values = values.clone();
+        tokio::task::spawn_blocking(move || storage::append_day_row(&path, &values, &now))
+            .await
+            .map_err(std::io::Error::other)?
+    }
+
+    async fn append_with_header(&self, path: std::path::PathBuf, header: String, line: String) -> std::io::Result<()> {
+        let _guard = self.file_lock.lock().await;
+        tokio::task::spawn_blocking(move || storage::append_with_header(&path, || header, &line))
+            .await
+            .map_err(std::io::Error::other)?
+    }
+}
+
+type AppResult = Result<Response, AppError>;
+
+struct AppError(StatusCode, String);
+
+impl IntoResponse for AppError {
+    fn into_response(self) -> Response {
+        tracing::warn!("{}: {}", self.0, self.1);
+        (self.0, Json(json!({ "error": self.1 }))).into_response()
+    }
+}
+
+impl From<std::io::Error> for AppError {
+    fn from(e: std::io::Error) -> Self {
+        AppError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string())
+    }
+}
+
+fn bad(msg: impl Into<String>) -> AppError {
+    AppError(StatusCode::BAD_REQUEST, msg.into())
+}
+
+/// Come `get_json(force=True)`: ignora il Content-Type.
+fn parse_json(body: &Bytes) -> Result<Value, AppError> {
+    serde_json::from_slice(body).map_err(|e| bad(format!("JSON non valido: {e}")))
+}
+
+fn ok() -> AppResult {
+    Ok(Json(json!({ "result": "OK!" })).into_response())
+}
+
+/// Il token/id finisce nel nome del file: niente separatori di percorso.
+fn safe_name(v: &Value, field: &str) -> Result<String, AppError> {
+    let s = storage::cell(v);
+    if s.is_empty() || s.contains(['/', '\\', '\0']) || s.starts_with('.') {
+        return Err(bad(format!("campo '{field}' non valido")));
+    }
+    Ok(s)
+}
+
+fn first_value(v: &Value) -> Result<String, AppError> {
+    match v {
+        Value::Array(a) => a.first().map(storage::cell).ok_or_else(|| bad("'value' vuoto")),
+        Value::Null => Err(bad("campo 'value' mancante")),
+        other => Ok(storage::cell(other)),
+    }
+}
+
+async fn predict(State(st): State<Arc<AppState>>, body: Bytes) -> AppResult {
+    let req = parse_json(&body)?;
+    let value = match &req["value"] {
+        Value::Array(a) => a.first().and_then(Value::as_f64),
+        v => v.as_f64().or_else(|| v.as_str().and_then(|s| s.parse().ok())),
+    }
+    .ok_or_else(|| bad("campo 'value' mancante o non numerico"))?;
+    Ok(Json(json!({ "prediction": st.model.predict(value) })).into_response())
+}
+
+async fn data(State(st): State<Arc<AppState>>, body: Bytes) -> AppResult {
+    let req = parse_json(&body)?;
+    let token = safe_name(&req["token"], "token")?;
+    let value = first_value(&req["value"])?;
+    tracing::info!("data\tvalue: {value} - token: {token}");
+    let path = st.config.work_dir.join(format!("{token}.csv"));
+    let line = format!("{};{value}", Local::now().format("%Y/%m/%d %H:%M:%S"));
+    let _guard = st.file_lock.lock().await;
+    let path2 = path.clone();
+    tokio::task::spawn_blocking(move || {
+        use std::io::Write;
+        let mut f = std::fs::OpenOptions::new().create(true).append(true).open(path2)?;
+        writeln!(f, "{line}")
+    })
+    .await
+    .map_err(std::io::Error::other)??;
+    ok()
+}
+
+/// Nel Python questo endpoint era incoerente (si aspettava contemporaneamente un oggetto e una
+/// lista) e andava sempre in errore. Qui accetta una lista di `{"token", "value"}` (o un singolo
+/// oggetto) e scrive `data.csv` con una colonna per token.
+async fn data2(State(st): State<Arc<AppState>>, body: Bytes) -> AppResult {
+    let req = parse_json(&body)?;
+    let items: Vec<&Value> = match &req {
+        Value::Array(a) => a.iter().collect(),
+        v @ Value::Object(_) => vec![v],
+        _ => return Err(bad("atteso un oggetto o una lista di oggetti")),
+    };
+    let header = std::iter::once("data".to_string())
+        .chain(items.iter().filter(|v| !v["token"].is_null()).map(|v| storage::cell(&v["token"])))
+        .collect::<Vec<_>>()
+        .join(";");
+    let mut line = Local::now().format("%Y/%m/%d %H:%M:%S").to_string();
+    for v in items.iter().filter(|v| !v["value"].is_null()) {
+        line.push(';');
+        line.push_str(&first_value(&v["value"])?);
+    }
+    tracing::info!("data2\t{req}");
+    st.append_with_header(st.config.work_dir.join("data.csv"), header, line).await?;
+    ok()
+}
+
+async fn data3(State(st): State<Arc<AppState>>, body: Bytes) -> AppResult {
+    let req = parse_json(&body)?;
+    let obj = req.as_object().ok_or_else(|| bad("atteso un oggetto JSON"))?;
+    let id = safe_name(obj.get("id").unwrap_or(&Value::Null), "id")?;
+    st.write_day_row(&id, obj).await?;
+    ok()
+}
+
+async fn data4(State(st): State<Arc<AppState>>, body: Bytes) -> AppResult {
+    let req = parse_json(&body)?;
+    let obj = req.as_object().ok_or_else(|| bad("atteso un oggetto JSON"))?;
+    let id = safe_name(obj.get("id").unwrap_or(&Value::Null), "id")?;
+    tracing::info!("data4\t{req}");
+    let fields: Vec<(&String, &Value)> = obj.iter().filter(|(k, _)| k.as_str() != "id").collect();
+    let header = std::iter::once("data".to_string())
+        .chain(fields.iter().map(|(k, _)| k.to_string()))
+        .collect::<Vec<_>>()
+        .join(";");
+    let mut line = Local::now().format("%Y/%m/%d %H:%M").to_string();
+    for (_, v) in &fields {
+        line.push(';');
+        line.push_str(&storage::cell(v));
+    }
+    st.append_with_header(st.config.work_dir.join(format!("{id}.csv")), header, line).await?;
+    ok()
+}
+
+fn nav_link(days: i64, watt: bool, text: &str) -> String {
+    let mut q = Vec::new();
+    if days > 0 {
+        q.push(format!("days={days}"));
+    }
+    if watt {
+        q.push("watt".to_string());
+    }
+    let q = if q.is_empty() { String::new() } else { format!("?{}", q.join("&")) };
+    format!(r#"<a href="plot{q}">{text}</a>&nbsp;&nbsp;&nbsp;&nbsp;"#)
+}
+
+async fn plot_page(State(st): State<Arc<AppState>>, Query(params): Query<Vec<(String, String)>>) -> AppResult {
+    let days: i64 = match params.iter().find(|(k, _)| k == "days") {
+        Some((_, v)) => v.trim().parse().map_err(|_| bad("parametro 'days' non valido"))?,
+        None => 0,
+    };
+    if !(0..=36_500).contains(&days) {
+        return Err(bad("parametro 'days' fuori intervallo"));
+    }
+    let watt = params.iter().any(|(k, _)| k == "watt");
+    let day = Local::now() - Duration::days(days);
+    let date = day.format("%Y/%m/%d");
+
+    let st2 = st.clone();
+    let body = tokio::task::spawn_blocking(move || -> std::io::Result<String> {
+        let data_dir = &st2.config.data_dir;
+        let read = |luogo: &str| -> std::io::Result<Option<storage::DayFile>> {
+            let path = storage::day_file_path(data_dir, luogo, &day);
+            let f = storage::read_day_file(&path)?;
+            if f.is_none() {
+                tracing::debug!("{} NOT EXIST", path.display());
+            }
+            Ok(f)
+        };
+        if watt {
+            let f = read("Palestra")?;
+            let wh = f.as_ref().and_then(|f| f.series("1084227584")).unwrap_or_default();
+            let w: Vec<_> = wh.iter().map(|(t, v)| (*t, v.map(|v| v / 60.0))).collect();
+            let top = Chart {
+                title: format!("Watt-h - {date}"),
+                series: vec![Series { label: "Watt-h".into(), points: wh }],
+                annotate: false,
+            };
+            let bottom = Chart {
+                title: format!("Watt - {date}"),
+                series: vec![Series { label: "Watt".into(), points: w }],
+                annotate: false,
+            };
+            Ok(format!("{}{}", top.to_svg(1600.0, 800.0), bottom.to_svg(1600.0, 800.0)))
+        } else {
+            let mut series = Vec::new();
+            for z in &st2.config.zone {
+                match read(&z.luogo)?.and_then(|f| f.series(&z.colonna)) {
+                    Some(points) => series.push(Series { label: z.luogo.clone(), points }),
+                    None => tracing::debug!("{}: colonna {} assente", z.luogo, z.colonna),
+                }
+            }
+            let chart = Chart { title: format!("Temperature - {date}"), series, annotate: true };
+            Ok(chart.to_svg(1600.0, 800.0))
+        }
+    })
+    .await
+    .map_err(std::io::Error::other)??;
+
+    let mut html = String::from(
+        r#"<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Cronotermo</title><style>body{font-family:sans-serif;margin:8px}a{font-size:1.1em}svg{display:block;max-width:1600px}</style></head><body>"#,
+    );
+    html.push_str(&nav_link(days + 10, watt, "Prev(10)"));
+    html.push_str(&nav_link(days + 1, watt, "Prev"));
+    if days > 0 {
+        html.push_str(&nav_link(0, watt, "Today"));
+    }
+    if days > 1 {
+        html.push_str(&nav_link(days - 1, watt, "Next"));
+    }
+    if days > 10 {
+        html.push_str(&nav_link(days - 10, watt, "Next(10)"));
+    }
+    html.push_str(&body);
+    html.push_str("</body></html>");
+    Ok(Html(html).into_response())
+}
+
+fn app(state: Arc<AppState>) -> Router {
+    Router::new()
+        .route("/predict", post(predict))
+        .route("/data", post(data))
+        .route("/data2", post(data2))
+        .route("/data3", post(data3))
+        .route("/data4", post(data4))
+        .route("/plot", get(plot_page))
+        .with_state(state)
+}
+
+#[tokio::main]
+async fn main() -> std::io::Result<()> {
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "cronotermo=info".into()),
+        )
+        .init();
+
+    let config = Config::from_env();
+    std::fs::create_dir_all(&config.data_dir)?;
+    tracing::info!(
+        "data_dir={} work_dir={} città={:?} zone={:?}",
+        config.data_dir.display(),
+        Path::new(&config.work_dir).display(),
+        config.weather.as_ref().map(|w| &w.city),
+        config.zone.iter().map(|z| &z.luogo).collect::<Vec<_>>()
+    );
+
+    let model = LinearModel::fit();
+    tracing::info!("modello: intercept={} coef={}", model.intercept, model.coef);
+
+    let addr = SocketAddr::from(([0, 0, 0, 0], config.port));
+    let weather = config.weather.clone();
+    let state = Arc::new(AppState { config, model, file_lock: Mutex::new(()) });
+
+    if let Some(w) = weather {
+        tokio::spawn(weather::run(state.clone(), w));
+    }
+
+    let listener = tokio::net::TcpListener::bind(addr).await?;
+    tracing::info!("in ascolto su http://{addr}");
+    axum::serve(listener, app(state))
+        .with_graceful_shutdown(async {
+            let _ = tokio::signal::ctrl_c().await;
+        })
+        .await
+}
