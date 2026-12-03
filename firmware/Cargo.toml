@@ -1,0 +1,62 @@
+[package]
+edition      = "2024"
+name         = "cronotermo-sensore"
+rust-version = "1.95"
+version      = "0.1.0"
+description  = "Sensore per cronotermo: legge un BME280 e invia le misure a /data3 del Raspberry Pi"
+
+[[bin]]
+name = "cronotermo-sensore"
+path = "./src/main.rs"
+test = false
+bench = false
+
+# Una sola delle due, scelta dagli alias in .cargo/config.toml (cargo +esp esp32 / cargo c3)
+[features]
+esp32 = [
+  "esp-hal/esp32",
+  "esp-rtos/esp32",
+  "esp-bootloader-esp-idf/esp32",
+  "esp-alloc/esp32",
+  "esp-backtrace/esp32",
+  "esp-println/esp32",
+  "esp-radio/esp32",
+]
+esp32c3 = [
+  "esp-hal/esp32c3",
+  "esp-rtos/esp32c3",
+  "esp-bootloader-esp-idf/esp32c3",
+  "esp-alloc/esp32c3",
+  "esp-backtrace/esp32c3",
+  "esp-println/esp32c3",
+  "esp-radio/esp32c3",
+]
+
+# Versioni prese da esp-generate 2.0.0, che le garantisce compatibili tra loro
+[dependencies]
+esp-hal = { version = "~1.2.2", features = ["log-04", "unstable"] }
+esp-rtos = { version = "0.4.0", features = ["embassy", "esp-alloc", "esp-radio", "log-04"] }
+esp-bootloader-esp-idf = { version = "0.6.0", features = ["log-04"] }
+esp-alloc = "0.11.0"
+esp-backtrace = { version = "0.20.0", features = ["panic-handler", "println"] }
+esp-println = { version = "0.18.0", features = ["log-04"] }
+esp-radio = { version = "1.0.0-beta.1", features = ["esp-alloc", "log-04", "unstable", "wifi"] }
+log = "0.4.27"
+
+embassy-executor = { version = "0.10.0", features = ["log"] }
+embassy-time = { version = "0.5.0", features = ["log"] }
+embassy-net = { version = "0.9.1", features = ["dhcpv4", "log", "medium-ethernet", "tcp", "proto-ipv4"] }
+embedded-io-async = "0.7.0"
+static_cell = "2.1.1"
+embedded-hal = { version = "1", default-features = false }
+heapless = { version = "0.9.4", default-features = false }
+
+[profile.dev]
+# il profilo di debug di default è troppo lento e grande per questi dispositivi
+opt-level = "s"
+
+[profile.release]
+codegen-units = 1
+debug         = 2
+lto           = "fat"
+opt-level     = "s"

@@ -1,0 +1,5 @@
+/target
+# contiene le password del Wi-Fi
+/device.env
+*.env
+!device.env.example

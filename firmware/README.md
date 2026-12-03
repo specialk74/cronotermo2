@@ -1,0 +1,46 @@
+# cronotermo-sensore
+
+Firmware Rust (`no_std`, esp-hal + embassy) per ESP32 ed ESP32-C3, al posto del vecchio
+firmware NodeMCU (ESP8266). Ogni `INTERVAL_SECS` legge un BME280 (o BMP280) e invia al
+Raspberry Pi lo stesso JSON del vecchio `httpGETRequest2()`:
+
+```
+POST http://192.168.1.187:9099/data3
+{"id":"Cantina","11618":"23.12","27651":"1009.00","1":"46.43"}
+```
+
+Il server lo salva in `/home/pi/data/Cantina<AAAA><GGG>.csv`, come prima.
+
+## Configurazione
+
+`device.env` (escluso da git: contiene le password del Wi-Fi), da `device.env.example`:
+zona (`DEVICE_ID`), indirizzo del Pi (`SERVER`), nomi delle colonne (`KEY_TEMP`,
+`KEY_PRESSURE`, `KEY_HUMIDITY`), intervallo, e una o due reti Wi-Fi (la seconda è di
+riserva). Viene letto in compilazione: dopo una modifica si ricompila e si riflasha.
+Per un altro sensore senza toccare `device.env`: `DEVICE_ENV=palestra.env cargo c3`.
+
+## Collegamenti
+
+| | BME280 SDA | BME280 SCL | LED di stato |
+|---|---|---|---|
+| ESP32 | GPIO21 | GPIO22 | GPIO2 |
+| ESP32-C3 | GPIO6 | GPIO7 | GPIO8 (acceso basso) |
+
+BME280 a 3,3 V, indirizzo 0x76 o 0x77 (li prova entrambi). Senza sensore il firmware non
+invia misure, ma controlla comunque il collegamento con il Pi (`GET /version`) e lo scrive
+nel log seriale.
+
+## Compilare e flashare
+
+```sh
+# ESP32-C3 (RISC-V): toolchain stable
+rustup target add riscv32imc-unknown-none-elf
+cargo c3                      # compila, flasha e apre il monitor seriale
+
+# ESP32 (Xtensa): toolchain `esp` di espup
+espup install --targets esp32
+source ~/export-esp.sh
+cargo +esp esp32
+```
+
+Solo compilazione: `cargo build-c3` / `cargo +esp build-esp32` (alias in `.cargo/config.toml`).
