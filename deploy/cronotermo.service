@@ -1,13 +1,17 @@
+# Installata da tools/install-release.sh in /etc/systemd/system (sostituisce quella
+# del vecchio app2.py, che resta nei backup in ~/cronotermo-rs/backup).
 [Unit]
 Description=Start CronoTermo Provider (Rust)
 After=network-online.target
 Wants=network-online.target
 
 [Service]
-WorkingDirectory=/home/pi/Cronotermo
-ExecStart=/home/pi/Cronotermo/cronotermo
+# come il servizio Python: root, perché i CSV in /home/pi/data sono di root
+WorkingDirectory=/home/pi/cronotermo-rs
+ExecStart=/home/pi/cronotermo-rs/cronotermo
 Environment=PORT=9099
 Environment=DATA_DIR=/home/pi/data
+Environment=WORK_DIR=/home/pi/cronotermo-rs/work
 Environment=APIKEY_FILE=/home/pi/Cronotermo/openweathermap_apikey.txt
 Restart=on-failure
 RestartSec=5

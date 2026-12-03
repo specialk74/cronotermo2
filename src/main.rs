@@ -7,6 +7,7 @@
 //! - `POST /data3`   `{"id": zona, "<col>": v, ..}` → file giornaliero `<zona><AAAA><GGG>.csv`
 //! - `POST /data4`   `{"id": zona, ..}` → accoda `<zona>.csv`
 //! - `GET  /plot[?days=N][&watt]` → pagina HTML con il grafico del giorno
+//! - `GET  /version` → versione del programma (usata da `tools/install-release.sh`)
 
 mod config;
 mod plot;
@@ -31,6 +32,13 @@ use tokio::sync::Mutex;
 use config::Config;
 use plot::{Chart, Series};
 use predict::LinearModel;
+
+/// Versione del build: `CRONOTERMO_VERSION` (messa dalla pipeline con `tools/version.sh`),
+/// altrimenti quella di Cargo.toml.
+pub const VERSION: &str = match option_env!("CRONOTERMO_VERSION") {
+    Some(v) => v,
+    None => env!("CARGO_PKG_VERSION"),
+};
 
 pub struct AppState {
     config: Config,
@@ -277,11 +285,16 @@ fn app(state: Arc<AppState>) -> Router {
         .route("/data3", post(data3))
         .route("/data4", post(data4))
         .route("/plot", get(plot_page))
+        .route("/version", get(|| async { VERSION }))
         .with_state(state)
 }
 
 #[tokio::main]
 async fn main() -> std::io::Result<()> {
+    if std::env::args().nth(1).is_some_and(|a| a == "--version" || a == "-V") {
+        println!("cronotermo {VERSION}");
+        return Ok(());
+    }
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "cronotermo=info".into()),
@@ -290,6 +303,7 @@ async fn main() -> std::io::Result<()> {
 
     let config = Config::from_env();
     std::fs::create_dir_all(&config.data_dir)?;
+    std::fs::create_dir_all(&config.work_dir)?;
     tracing::info!(
         "data_dir={} work_dir={} città={:?} zone={:?}",
         config.data_dir.display(),
@@ -310,7 +324,7 @@ async fn main() -> std::io::Result<()> {
     }
 
     let listener = tokio::net::TcpListener::bind(addr).await?;
-    tracing::info!("in ascolto su http://{addr}");
+    tracing::info!("cronotermo {VERSION} in ascolto su http://{addr}");
     axum::serve(listener, app(state))
         .with_graceful_shutdown(async {
             let _ = tokio::signal::ctrl_c().await;

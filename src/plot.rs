@@ -248,7 +248,9 @@ mod tests {
         };
         let svg = c.to_svg(800.0, 400.0);
         assert!(svg.contains("A&lt;b&gt;"));
-        assert_eq!(svg.matches(" M").count() + svg.matches("\"M").count() >= 2, true);
+        // il valore mancante spezza la linea: due tratti, cioè due "M" nel path della serie
+        let line = svg.split("<path d=\"").find(|p| p.contains("stroke-width=\"1.5\"")).unwrap();
+        assert_eq!(line.split('"').next().unwrap().matches('M').count(), 2);
         let empty = Chart { title: "E".into(), series: vec![], annotate: true }.to_svg(800.0, 400.0);
         assert!(empty.contains("Nessun dato"));
     }
