@@ -8,7 +8,8 @@
 //!   ESP32:    SDA = GPIO21, SCL = GPIO22   (LED di stato su GPIO2)
 //!   ESP32-C3: SDA = GPIO6,  SCL = GPIO7    (LED di stato su GPIO8, acceso a livello basso)
 //!
-//! Aggiornamento via rete: vedi src/ota.rs e tools/ota.sh.
+//! Pagina web dei parametri e aggiornamento via rete: vedi src/web.rs e tools/ota.sh.
+//! I parametri cambiati dalla pagina sono salvati in flash (src/config.rs).
 //!
 //! Senza sensore non invia nulla (per non sporcare i dati della zona), ma ogni ciclo
 //! controlla comunque il collegamento con `GET /version`.
@@ -29,10 +30,12 @@ compile_error!("Scegli la scheda: cargo +esp esp32 oppure cargo c3 (vedi .cargo/
 mod bme280;
 mod config;
 mod http;
-mod ota;
+mod status;
+mod web;
 
 use alloc::format;
 use alloc::string::String;
+use alloc::vec::Vec;
 
 use embassy_executor::Spawner;
 use embassy_net::{Runner, Stack, StackResources};
@@ -46,9 +49,12 @@ use esp_hal::rng::Rng;
 use esp_hal::time::Rate;
 use esp_hal::timer::timg::TimerGroup;
 use esp_radio::wifi::sta::StationConfig;
+use esp_bootloader_esp_idf::partitions::FlashStorage;
 use esp_radio::wifi::{AuthenticationMethodConfig, Config as WifiConfig, Interface, WifiController};
 use log::{error, info, warn};
 use static_cell::StaticCell;
+
+use crate::config::Config;
 
 extern crate alloc;
 
@@ -72,14 +78,23 @@ async fn main(spawner: Spawner) -> ! {
     let timg0 = TimerGroup::new(peripherals.TIMG0);
     esp_rtos::start(timg0.timer0, peripherals.FROM_CPU_INTR0);
 
+    // parametri: salvati in flash dalla pagina web, altrimenti quelli di device.env
+    let mut flash = FlashStorage::new(peripherals.FLASH);
+    let (cfg, stored) = config::load(&mut flash);
+    static CONFIG: StaticCell<Config> = StaticCell::new();
+    let cfg: &'static Config = CONFIG.init(cfg);
     info!(
-        "cronotermo-sensore {} - zona \"{}\" -> http://{}/data3 ogni {} s",
+        "cronotermo-sensore {} - zona \"{}\" -> http://{}/data3 ogni {} s (parametri {})",
         env!("CARGO_PKG_VERSION"),
-        config::DEVICE_ID,
-        config::SERVER,
-        config::interval_secs()
+        cfg.device_id,
+        cfg.server,
+        cfg.interval_secs,
+        if stored { "salvati dalla pagina" } else { "di device.env" }
     );
-    let server = config::server().expect("SERVER in device.env non valido (atteso IP:porta)");
+    let server = cfg
+        .server_addr()
+        .or_else(|| Config::defaults().server_addr())
+        .expect("SERVER in device.env non valido (atteso IP:porta)");
 
     // LED e sensore
     #[cfg(feature = "esp32")]
@@ -95,6 +110,8 @@ async fn main(spawner: Spawner) -> ! {
     let mut sensor = match bme280::Bme280::probe(i2c) {
         Ok(s) => {
             info!("sensore {} trovato all'indirizzo 0x{:02x}", s.model(), s.address());
+            let model = s.model();
+            status::update(|st| st.sensor = Some(model));
             Some(s)
         }
         Err((_, e)) => {
@@ -115,11 +132,11 @@ async fn main(spawner: Spawner) -> ! {
         RESOURCES.init(StackResources::new()),
         seed,
     );
-    spawner.spawn(wifi_task(controller).expect("task Wi-Fi"));
+    spawner.spawn(wifi_task(controller, cfg.networks()).expect("task Wi-Fi"));
     spawner.spawn(net_task(runner).expect("task rete"));
-    spawner.spawn(ota::ota_task(stack, peripherals.FLASH).expect("task OTA"));
+    spawner.spawn(web::web_task(stack, flash, cfg, stored).expect("task web"));
 
-    let interval = Duration::from_secs(config::interval_secs());
+    let interval = Duration::from_secs(cfg.interval_secs.into());
     let mut buf = [0u8; 1024];
     let mut first = true;
     loop {
@@ -136,15 +153,23 @@ async fn main(spawner: Spawner) -> ! {
 
         match sensor.as_mut().map(|s| s.measure(|ms| Delay.delay_ms(ms))) {
             Some(Ok(m)) => {
-                let body = data3_json(&m);
+                status::update(|st| st.measurement = Some((m, Instant::now())));
+                let body = data3_json(cfg, &m);
                 info!("misura: {:.2} °C, {:.2} hPa, {:?} % -> {body}", m.temperature, m.pressure, m.humidity);
                 match http::request(stack, server, "POST", "/data3", Some(&body), &mut buf).await {
                     Ok(r) if r.status == 200 => {
                         info!("inviata: {}", r.body.trim());
+                        sent(true, String::from("OK"));
                         blink(&mut led).await;
                     }
-                    Ok(r) => error!("il server ha risposto {}: {}", r.status, r.body.trim()),
-                    Err(e) => error!("invio non riuscito: {e:?}"),
+                    Ok(r) => {
+                        error!("il server ha risposto {}: {}", r.status, r.body.trim());
+                        sent(false, format!("HTTP {}", r.status));
+                    }
+                    Err(e) => {
+                        error!("invio non riuscito: {e:?}");
+                        sent(false, format!("{e:?}"));
+                    }
                 }
             }
             Some(Err(e)) => error!("lettura del sensore non riuscita: {e:?}"),
@@ -159,17 +184,21 @@ async fn main(spawner: Spawner) -> ! {
     }
 }
 
+fn sent(ok: bool, message: String) {
+    status::update(|st| st.send = Some((ok, message, Instant::now())));
+}
+
 /// Lo stesso corpo del vecchio firmware: valori come stringhe con due decimali.
-fn data3_json(m: &bme280::Measurement) -> String {
-    let mut body = format!("{{\"id\":\"{}\"", config::DEVICE_ID);
+fn data3_json(cfg: &Config, m: &bme280::Measurement) -> String {
+    let mut body = format!("{{\"id\":\"{}\"", cfg.device_id);
     let mut field = |key: &str, value: Option<f32>| {
         if let (false, Some(v)) = (key.is_empty(), value) {
             body.push_str(&format!(",\"{key}\":\"{v:.2}\""));
         }
     };
-    field(config::KEY_TEMP, Some(m.temperature));
-    field(config::KEY_PRESSURE, Some(m.pressure));
-    field(config::KEY_HUMIDITY, m.humidity);
+    field(&cfg.key_temp, Some(m.temperature));
+    field(&cfg.key_pressure, Some(m.pressure));
+    field(&cfg.key_humidity, m.humidity);
     body.push('}');
     body
 }
@@ -191,14 +220,14 @@ async fn wait_for_network(stack: Stack<'_>) {
     }
 }
 
-/// Collega e ricollega il Wi-Fi, provando le reti di device.env in ordine.
+/// Collega e ricollega il Wi-Fi, provando le reti in ordine (quelle della pagina, poi quelle
+/// di device.env).
 #[embassy_executor::task]
-async fn wifi_task(mut controller: WifiController<'static>) {
-    let networks = config::NETWORKS.iter().filter(|(ssid, _)| !ssid.is_empty());
-    let networks: heapless::Vec<(&str, &str), 2> = networks.copied().collect();
+async fn wifi_task(mut controller: WifiController<'static>, networks: Vec<(String, String)>) {
     let mut next = 0;
     loop {
-        let (ssid, password) = networks[next % networks.len()];
+        let (ssid, password) = &networks[next % networks.len()];
+        let (ssid, password) = (ssid.as_str(), password.as_str());
         next += 1;
         let auth = if password.is_empty() {
             AuthenticationMethodConfig::Open
@@ -217,9 +246,11 @@ async fn wifi_task(mut controller: WifiController<'static>) {
         match controller.connect_async().await {
             Ok(_) => {
                 info!("Wi-Fi collegato a \"{ssid}\"");
+                status::update(|st| st.wifi = Some(ssid.into()));
                 next -= 1; // se cade, si riprova prima la stessa rete
                 let _ = controller.wait_for_disconnect_async().await;
                 warn!("Wi-Fi \"{ssid}\" scollegato");
+                status::update(|st| st.wifi = None);
             }
             Err(e) => warn!("collegamento a \"{ssid}\" non riuscito: {e:?}"),
         }

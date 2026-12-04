@@ -57,6 +57,7 @@ static_cell = "2.1.1"
 embedded-hal = { version = "1", default-features = false }
 heapless = { version = "0.9.4", default-features = false }
 sha2 = { version = "0.11.3", default-features = false }
+critical-section = "1.2"
 
 [profile.dev]
 # il profilo di debug di default è troppo lento e grande per questi dispositivi

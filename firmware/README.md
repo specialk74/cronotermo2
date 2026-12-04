@@ -48,9 +48,25 @@ Solo compilazione: `cargo build-c3` / `cargo +esp build-esp32` (alias in `.cargo
 Il flash via USB scrive anche `partitions.csv` (due slot, `ota_0` e `ota_1`) e azzera
 `otadata`, quindi il firmware riparte da `ota_0`.
 
+## Pagina dei parametri
+
+Apri `http://<ip-del-sensore>/` (per Cantina `http://192.168.1.85/`):
+
+- **Stato:** firmware e slot, rete Wi-Fi e IP, sensore, ultima misura, esito dell'ultimo invio
+  al Pi, da quanto è acceso.
+- **Parametri modificabili:** zona, server, nomi delle colonne, intervallo, due reti Wi-Fi.
+  Le password lasciate vuote restano invariate. Per salvare serve il token (`OTA_TOKEN` di
+  `device.env`); il sensore controlla i valori, li salva in flash (partizione `nvs`) e si
+  riavvia.
+- **Ripristino:** cancella i parametri salvati e torna a quelli di `device.env`.
+
+I parametri salvati restano anche dopo un aggiornamento OTA. Le reti Wi-Fi di `device.env`
+vengono comunque provate se quelle della pagina non funzionano, quindi una rete sbagliata non
+rende il sensore irraggiungibile.
+
 ## Aggiornamento via rete (OTA)
 
-Il sensore ascolta sulla porta 80:
+Lo stesso server sulla porta 80:
 
 - `GET /version` restituisce `cronotermo-sensore <versione> <zona> <slot>`, per esempio `... Cantina Ota0`;
 - `POST /ota?token=<OTA_TOKEN>` riceve l'immagine dell'app.
