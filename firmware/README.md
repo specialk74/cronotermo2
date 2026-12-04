@@ -26,9 +26,16 @@ Per un altro sensore senza toccare `device.env`: `DEVICE_ENV=palestra.env cargo 
 | ESP32 | GPIO21 | GPIO22 | GPIO2 |
 | ESP32-C3 | GPIO6 | GPIO7 | GPIO8 (acceso basso) |
 
-BME280 a 3,3 V, indirizzo 0x76 o 0x77 (li prova entrambi). Senza sensore il firmware non
-invia misure, ma controlla comunque il collegamento con il Pi (`GET /version`) e lo scrive
-nel log seriale.
+BME280 a 3,3 V, indirizzo 0x76 o 0x77 (li prova entrambi).
+
+Se il sensore manca o smette di rispondere il firmware non invia misure (meglio un buco nel
+grafico che un valore falso) e controlla solo il collegamento con il Pi:
+
+- se all'avvio non c'è, lo cerca a ogni ciclo: si può collegare anche dopo;
+- dopo 3 letture fallite di fila lo cerca di nuovo da capo e rilegge la calibrazione;
+- le letture con valori impossibili (fuori da -40…85 °C o 300…1100 hPa) contano come errori;
+- se il bus I²C resta bloccato, esp-hal lo sblocca dopo il timeout (9 impulsi su SCL e STOP);
+- la pagina web mostra "non risponde da N minuti".
 
 ## Compilare e flashare
 

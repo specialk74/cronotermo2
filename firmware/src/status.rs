@@ -10,14 +10,17 @@ use crate::bme280::Measurement;
 
 pub struct Status {
     pub wifi: Option<String>,
-    pub sensor: Option<&'static str>,
+    /// modello e indirizzo dell'ultimo sensore trovato
+    pub sensor: Option<String>,
+    /// da quando il sensore non dà letture valide
+    pub sensor_lost: Option<Instant>,
     pub measurement: Option<(Measurement, Instant)>,
     /// esito dell'ultimo invio al Pi, messaggio, quando
     pub send: Option<(bool, String, Instant)>,
 }
 
 static STATUS: Mutex<RefCell<Status>> =
-    Mutex::new(RefCell::new(Status { wifi: None, sensor: None, measurement: None, send: None }));
+    Mutex::new(RefCell::new(Status { wifi: None, sensor: None, sensor_lost: None, measurement: None, send: None }));
 
 pub fn update(f: impl FnOnce(&mut Status)) {
     critical_section::with(|cs| f(&mut STATUS.borrow_ref_mut(cs)));

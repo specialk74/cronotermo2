@@ -30,6 +30,7 @@ compile_error!("Scegli la scheda: cargo +esp esp32 oppure cargo c3 (vedi .cargo/
 mod bme280;
 mod config;
 mod http;
+mod sensor;
 mod status;
 mod web;
 
@@ -39,8 +40,7 @@ use alloc::vec::Vec;
 
 use embassy_executor::Spawner;
 use embassy_net::{Runner, Stack, StackResources};
-use embassy_time::{Delay, Duration, Instant, Timer};
-use embedded_hal::delay::DelayNs;
+use embassy_time::{Duration, Instant, Timer};
 use esp_backtrace as _;
 use esp_hal::clock::CpuClock;
 use esp_hal::gpio::{Level, Output, OutputConfig};
@@ -107,18 +107,8 @@ async fn main(spawner: Spawner) -> ! {
         .expect("configurazione I2C")
         .with_sda(sda)
         .with_scl(scl);
-    let mut sensor = match bme280::Bme280::probe(i2c) {
-        Ok(s) => {
-            info!("sensore {} trovato all'indirizzo 0x{:02x}", s.model(), s.address());
-            let model = s.model();
-            status::update(|st| st.sensor = Some(model));
-            Some(s)
-        }
-        Err((_, e)) => {
-            warn!("nessun BME280/BMP280 su I2C ({e:?}): non invierò misure, controllo solo il collegamento");
-            None
-        }
-    };
+    // se manca o smette di rispondere viene cercato di nuovo (src/sensor.rs)
+    let mut sensor = sensor::Sensor::new(i2c);
 
     // Wi-Fi e rete
     let station = Interface::station();
@@ -151,9 +141,8 @@ async fn main(spawner: Spawner) -> ! {
             first = false;
         }
 
-        match sensor.as_mut().map(|s| s.measure(|ms| Delay.delay_ms(ms))) {
-            Some(Ok(m)) => {
-                status::update(|st| st.measurement = Some((m, Instant::now())));
+        match sensor.read() {
+            Some(m) => {
                 let body = data3_json(cfg, &m);
                 info!("misura: {:.2} °C, {:.2} hPa, {:?} % -> {body}", m.temperature, m.pressure, m.humidity);
                 match http::request(stack, server, "POST", "/data3", Some(&body), &mut buf).await {
@@ -172,9 +161,9 @@ async fn main(spawner: Spawner) -> ! {
                     }
                 }
             }
-            Some(Err(e)) => error!("lettura del sensore non riuscita: {e:?}"),
+            // niente da inviare (meglio un buco nel grafico di un valore falso): controllo solo il server
             None => match http::request(stack, server, "GET", "/version", None, &mut buf).await {
-                Ok(r) => info!("collegamento ok (server {}), nessun sensore: niente da inviare", r.body.trim()),
+                Ok(r) => info!("collegamento ok (server {}), nessuna misura valida: niente da inviare", r.body.trim()),
                 Err(e) => warn!("server non raggiungibile: {e:?}"),
             },
         }

@@ -305,7 +305,7 @@ fn page(ctx: &Ctx<'_>, form: Option<&[(String, String)]>, message: Option<&str>)
     status::read(|s| {
         row(&mut h, "Firmware", &alloc::format!("{} su {CHIP}, slot {}", env!("CARGO_PKG_VERSION"), esc(&ctx.slot)));
         row(&mut h, "Wi-Fi", &alloc::format!("{} ({ip})", esc(s.wifi.as_deref().unwrap_or("non collegato"))));
-        row(&mut h, "Sensore", s.sensor.unwrap_or("non trovato"));
+        row(&mut h, "Sensore", &esc(&crate::sensor::describe(&s.sensor, s.sensor_lost)));
         match &s.measurement {
             Some((m, t)) => {
                 let hum = m.humidity.map(|v| alloc::format!(", {v:.1} %")).unwrap_or_default();

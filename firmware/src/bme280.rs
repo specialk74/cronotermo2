@@ -53,6 +53,9 @@ pub enum Error<E> {
     NotFound,
     /// La misura non è terminata in tempo.
     Timeout,
+    /// Valori grezzi "non misurato" (0x80000) o risultato fuori dai limiti del sensore:
+    /// tipico di un sensore appena riavviato o con un collegamento difettoso.
+    InvalidData,
 }
 
 impl<E> From<E> for Error<E> {
@@ -89,6 +92,11 @@ impl<I: I2c> Bme280<I> {
 
     pub fn address(&self) -> u8 {
         self.addr
+    }
+
+    /// Restituisce il bus I²C, per cercare di nuovo il sensore da capo.
+    pub fn release(self) -> I {
+        self.i2c
     }
 
     fn read_calibration(&mut self) -> Result<(), Error<I::Error>> {
@@ -146,7 +154,17 @@ impl<I: I2c> Bme280<I> {
         let adc_p = ((d[0] as u32) << 12 | (d[1] as u32) << 4 | (d[2] as u32) >> 4) as f64;
         let adc_t = ((d[3] as u32) << 12 | (d[4] as u32) << 4 | (d[5] as u32) >> 4) as f64;
         let adc_h = ((d[6] as u32) << 8 | d[7] as u32) as f64;
-        Ok(self.calib.compensate(adc_t, adc_p, self.humidity.then_some(adc_h)))
+        // 0x80000 = conversione non eseguita (valore di reset dei registri)
+        if adc_t == 524288.0 || adc_p == 524288.0 {
+            return Err(Error::InvalidData);
+        }
+        let m = self.calib.compensate(adc_t, adc_p, self.humidity.then_some(adc_h));
+        // campo di misura del BME280: -40…85 °C, 300…1100 hPa
+        let plausible = (-40.0..=85.0).contains(&m.temperature) && (300.0..=1100.0).contains(&m.pressure);
+        if !plausible {
+            return Err(Error::InvalidData);
+        }
+        Ok(m)
     }
 }
 
