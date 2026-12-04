@@ -4,6 +4,8 @@ include = ["esp-config.toml"]
 # Compila, flasha e apre il monitor seriale:
 #   ESP32 (Xtensa, toolchain `esp` di espup):  source ~/export-esp.sh && cargo +esp esp32
 #   ESP32-C3 (RISC-V, toolchain stable):        cargo c3
+# Via USB scrive anche partitions.csv (due slot OTA) e azzera otadata: riparte da ota_0.
+# Via rete: tools/ota.sh (vedi README).
 # Solo compilazione: cargo +esp build-esp32 / cargo build-c3
 [alias]
 esp32       = "run --release --features esp32 --target xtensa-esp32-none-elf -Zbuild-std=core,alloc"
@@ -12,10 +14,10 @@ c3          = "run --release --features esp32c3 --target riscv32imc-unknown-none
 build-c3    = "build --release --features esp32c3 --target riscv32imc-unknown-none-elf"
 
 [target.xtensa-esp32-none-elf]
-runner    = "espflash flash --monitor --chip esp32"
+runner    = "espflash flash --monitor --chip esp32 --partition-table partitions.csv --erase-parts otadata"
 rustflags = ["-C", "link-arg=-nostartfiles"]
 
 [target.riscv32imc-unknown-none-elf]
-runner    = "espflash flash --monitor --chip esp32c3"
+runner    = "espflash flash --monitor --chip esp32c3 --partition-table partitions.csv --erase-parts otadata"
 # per avere i backtrace (esp-backtrace)
 rustflags = ["-C", "force-frame-pointers"]

@@ -6,6 +6,8 @@ pub const SERVER: &str = env!("CFG_SERVER");
 pub const KEY_TEMP: &str = env!("CFG_KEY_TEMP");
 pub const KEY_PRESSURE: &str = env!("CFG_KEY_PRESSURE");
 pub const KEY_HUMIDITY: &str = env!("CFG_KEY_HUMIDITY");
+/// Segreto per `POST /ota?token=...`; vuoto = aggiornamento via rete disabilitato.
+pub const OTA_TOKEN: &str = env!("CFG_OTA_TOKEN");
 pub const INTERVAL_SECS: &str = env!("CFG_INTERVAL_SECS");
 
 /// Reti Wi-Fi da provare in ordine (SSID, password); SSID vuoto = non usata.

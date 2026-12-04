@@ -8,6 +8,8 @@
 //!   ESP32:    SDA = GPIO21, SCL = GPIO22   (LED di stato su GPIO2)
 //!   ESP32-C3: SDA = GPIO6,  SCL = GPIO7    (LED di stato su GPIO8, acceso a livello basso)
 //!
+//! Aggiornamento via rete: vedi src/ota.rs e tools/ota.sh.
+//!
 //! Senza sensore non invia nulla (per non sporcare i dati della zona), ma ogni ciclo
 //! controlla comunque il collegamento con `GET /version`.
 
@@ -27,6 +29,7 @@ compile_error!("Scegli la scheda: cargo +esp esp32 oppure cargo c3 (vedi .cargo/
 mod bme280;
 mod config;
 mod http;
+mod ota;
 
 use alloc::format;
 use alloc::string::String;
@@ -105,7 +108,7 @@ async fn main(spawner: Spawner) -> ! {
     let controller = WifiController::new(peripherals.WIFI, Default::default()).expect("inizializzazione Wi-Fi");
     let rng = Rng::new();
     let seed = (rng.random() as u64) << 32 | rng.random() as u64;
-    static RESOURCES: StaticCell<StackResources<3>> = StaticCell::new();
+    static RESOURCES: StaticCell<StackResources<4>> = StaticCell::new();
     let (stack, runner) = embassy_net::new(
         station,
         embassy_net::Config::dhcpv4(Default::default()),
@@ -114,6 +117,7 @@ async fn main(spawner: Spawner) -> ! {
     );
     spawner.spawn(wifi_task(controller).expect("task Wi-Fi"));
     spawner.spawn(net_task(runner).expect("task rete"));
+    spawner.spawn(ota::ota_task(stack, peripherals.FLASH).expect("task OTA"));
 
     let interval = Duration::from_secs(config::interval_secs());
     let mut buf = [0u8; 1024];

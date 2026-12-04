@@ -44,3 +44,30 @@ cargo +esp esp32
 ```
 
 Solo compilazione: `cargo build-c3` / `cargo +esp build-esp32` (alias in `.cargo/config.toml`).
+
+Il flash via USB scrive anche `partitions.csv` (due slot, `ota_0` e `ota_1`) e azzera
+`otadata`, quindi il firmware riparte da `ota_0`.
+
+## Aggiornamento via rete (OTA)
+
+Il sensore ascolta sulla porta 80:
+
+- `GET /version` restituisce `cronotermo-sensore <versione> <zona> <slot>`, per esempio `... Cantina Ota0`;
+- `POST /ota?token=<OTA_TOKEN>` riceve l'immagine dell'app.
+
+```sh
+tools/ota.sh esp32 192.168.1.85    # compila, crea l'immagine e la invia
+tools/ota.sh c3 <ip>               # per un ESP32-C3
+```
+
+Il firmware scrive l'immagine nello slot libero e la rilegge per controllarla: magic `0xE9`,
+chip giusto, segmenti, checksum e SHA-256. Solo se è tutto a posto la attiva e si riavvia;
+altrimenti risponde con l'errore e resta sulla versione di prima. Dopo il riavvio
+`GET /version` mostra l'altro slot.
+
+Il firmware nuovo si segna come valido appena ottiene un indirizzo IP, cioè appena può
+ricevere un altro aggiornamento. Il token (`OTA_TOKEN` in `device.env`) impedisce ad altri
+dispositivi della rete di caricare firmware. Senza token l'OTA è disabilitato.
+
+La prima volta, o se la tabella delle partizioni è quella vecchia senza slot OTA, serve un
+flash via USB: il log mostra `OTA non disponibile`.

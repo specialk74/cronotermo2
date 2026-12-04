@@ -16,6 +16,7 @@ const KEYS: &[(&str, Option<&str>)] = &[
     ("WIFI_PASSWORD", Some("")),
     ("WIFI_SSID2", Some("")),
     ("WIFI_PASSWORD2", Some("")),
+    ("OTA_TOKEN", Some("")),
 ];
 
 fn main() {

@@ -161,6 +161,7 @@ dependencies = [
  "esp-rtos",
  "heapless 0.9.4",
  "log",
+ "sha2",
  "static_cell",
 ]
 
