@@ -159,6 +159,7 @@ dependencies = [
  "esp-println",
  "esp-radio",
  "esp-rtos",
+ "esp-storage",
  "heapless 0.9.4",
  "log",
  "sha2",

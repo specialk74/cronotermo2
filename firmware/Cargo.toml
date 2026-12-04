@@ -21,6 +21,7 @@ esp32 = [
   "esp-backtrace/esp32",
   "esp-println/esp32",
   "esp-radio/esp32",
+  "esp-storage/esp32",
 ]
 esp32c3 = [
   "esp-hal/esp32c3",
@@ -30,6 +31,7 @@ esp32c3 = [
   "esp-backtrace/esp32c3",
   "esp-println/esp32c3",
   "esp-radio/esp32c3",
+  "esp-storage/esp32c3",
 ]
 
 # Versioni prese da esp-generate 2.0.0, che le garantisce compatibili tra loro
@@ -42,6 +44,10 @@ esp-backtrace = { version = "0.20.0", features = ["panic-handler", "println"] }
 esp-println = { version = "0.18.0", features = ["log-04"] }
 esp-radio = { version = "1.0.0-beta.1", features = ["esp-alloc", "log-04", "unstable", "wifi"] }
 log = "0.4.27"
+# Dipendenza diretta solo per attivare "critical-section": esp-bootloader-esp-idf la usa senza,
+# e allora le scritture in flash (OTA) girano con gli interrupt attivi. Sull'ESP32 un interrupt
+# del Wi-Fi durante la scrittura blocca il chip.
+esp-storage = { version = "0.10.0", features = ["critical-section"] }
 
 embassy-executor = { version = "0.10.0", features = ["log"] }
 embassy-time = { version = "0.5.0", features = ["log"] }
