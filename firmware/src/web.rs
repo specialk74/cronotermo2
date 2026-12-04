@@ -2,9 +2,13 @@
 //!
 //!   GET  /                    pagina con lo stato e i parametri modificabili
 //!   POST /config              salva i parametri (modulo della pagina, serve il token) e riavvia
-//!   POST /reset               torna ai parametri di device.env (serve il token) e riavvia
-//!   GET  /version             "cronotermo-sensore <versione> <zona> <slot>"
+//!   POST /reset               torna ai parametri di fabbrica (serve il token) e riavvia
+//!   GET  /version             "cronotermo-sensore <versione> <zona> <slot> <chip> <intervallo>"
 //!   POST /ota?token=<TOKEN>   corpo: l'immagine dell'app (`espflash save-image`, non --merge)
+//!   POST /rollback?token=     torna al firmware dell'altro slot (quello di prima) e riavvia
+//!
+//! `/version` e `/ota`, `/rollback` sono usati dal Pi per gli aggiornamenti automatici
+//! (tools/update-sensors.sh).
 //!
 //! OTA: l'immagine viene scritta nello slot non in uso, poi riletta e controllata (magic,
 //! chip, segmenti, checksum, SHA-256 in coda) prima di attivarla e riavviare. Se qualcosa
@@ -35,21 +39,23 @@ const CHIP_ID: u16 = 0x0000;
 #[cfg(feature = "esp32c3")]
 const CHIP_ID: u16 = 0x0005;
 
+/// Nome per la pagina, nome per `/version` (lo stesso dei file delle release).
 #[cfg(feature = "esp32")]
-const CHIP: &str = "ESP32";
+const CHIP: (&str, &str) = ("ESP32", "esp32");
 #[cfg(feature = "esp32c3")]
-const CHIP: &str = "ESP32-C3";
+const CHIP: (&str, &str) = ("ESP32-C3", "esp32c3");
 
 struct Ctx<'a> {
     cfg: &'a Config,
-    /// la configurazione viene dalla flash (true) o da device.env (false)
-    stored: bool,
+    /// la configurazione viene dalla pagina (true) o è quella di fabbrica (false)
+    from_page: bool,
+    factory_saved: bool,
     slot: String,
     stack: Stack<'a>,
 }
 
 #[embassy_executor::task]
-pub async fn web_task(stack: Stack<'static>, mut flash: FlashStorage<'static>, cfg: &'static Config, stored: bool) {
+pub async fn web_task(stack: Stack<'static>, mut flash: FlashStorage<'static>, cfg: &'static Config, from_page: bool, factory_saved: bool) {
     let mut pt_buf = [0u8; partitions::PARTITION_TABLE_MAX_LEN];
 
     let slot = match OtaUpdater::new(&mut flash, &mut pt_buf) {
@@ -73,7 +79,7 @@ pub async fn web_task(stack: Stack<'static>, mut flash: FlashStorage<'static>, c
             "nessuno".into()
         }
     };
-    let ctx = Ctx { cfg, stored, slot, stack };
+    let ctx = Ctx { cfg, from_page, factory_saved, slot, stack };
 
     let mut rx = [0u8; 2048];
     let mut tx = [0u8; 1024];
@@ -152,16 +158,18 @@ async fn handle(
     match (method, path) {
         ("GET", "/") => Ok(Reply::Html(page(ctx, None, None))),
         ("GET", "/version") => Ok(Reply::Text(alloc::format!(
-            "cronotermo-sensore {} {} {}\n",
-            env!("CARGO_PKG_VERSION"),
-            ctx.cfg.device_id,
-            ctx.slot
+            "cronotermo-sensore {} {} {} {} {}\n",
+            config::VERSION,
+            if ctx.cfg.device_id.is_empty() { "-" } else { &ctx.cfg.device_id },
+            ctx.slot,
+            CHIP.1,
+            ctx.cfg.interval_secs
         ))),
         ("POST", "/config" | "/reset") => {
             let body = read_form(socket, content_length, already).await?;
             let form = parse_form(&body);
             let field = |name: &str| form.iter().find(|(k, _)| k == name).map(|(_, v)| v.as_str());
-            if !token_ok(field("token").unwrap_or("")) {
+            if !token_ok(ctx, field("token").unwrap_or("")) {
                 return Ok(Reply::Html(page(ctx, None, Some("Token sbagliato: niente è stato cambiato."))));
             }
             if path == "/reset" {
@@ -187,18 +195,25 @@ async fn handle(
         }
         ("POST", "/ota") => {
             let token = query.split('&').find_map(|kv| kv.strip_prefix("token=")).unwrap_or("");
-            if !token_ok(token) {
+            if !token_ok(ctx, token) {
                 return Err(err("403 Forbidden", "token mancante o sbagliato"));
             }
             let total = content_length.ok_or_else(|| err("411 Length Required", "manca Content-Length"))?;
             receive(socket, flash, pt_buf, buf, total, already).await
         }
+        ("POST", "/rollback") => {
+            let token = query.split('&').find_map(|kv| kv.strip_prefix("token=")).unwrap_or("");
+            if !token_ok(ctx, token) {
+                return Err(err("403 Forbidden", "token mancante o sbagliato"));
+            }
+            rollback(flash, pt_buf, buf)
+        }
         _ => Err(err("404 Not Found", "pagina inesistente: vai su /")),
     }
 }
 
-fn token_ok(token: &str) -> bool {
-    !config::OTA_TOKEN.is_empty() && token == config::OTA_TOKEN
+fn token_ok(ctx: &Ctx<'_>, token: &str) -> bool {
+    !ctx.cfg.ota_token.is_empty() && token == ctx.cfg.ota_token
 }
 
 async fn read_form(socket: &mut TcpSocket<'_>, len: Option<usize>, already: &[u8]) -> Result<String, HttpError> {
@@ -303,7 +318,7 @@ fn page(ctx: &Ctx<'_>, form: Option<&[(String, String)]>, message: Option<&str>)
         let _ = write!(h, "<tr><td>{k}</td><td>{v}</td></tr>");
     };
     status::read(|s| {
-        row(&mut h, "Firmware", &alloc::format!("{} su {CHIP}, slot {}", env!("CARGO_PKG_VERSION"), esc(&ctx.slot)));
+        row(&mut h, "Firmware", &alloc::format!("{} su {}, slot {}", config::VERSION, CHIP.0, esc(&ctx.slot)));
         row(&mut h, "Wi-Fi", &alloc::format!("{} ({ip})", esc(s.wifi.as_deref().unwrap_or("non collegato"))));
         row(&mut h, "Sensore", &esc(&crate::sensor::describe(&s.sensor, s.sensor_lost)));
         match &s.measurement {
@@ -326,7 +341,11 @@ fn page(ctx: &Ctx<'_>, form: Option<&[(String, String)]>, message: Option<&str>)
         row(
             &mut h,
             "Parametri",
-            if ctx.stored { "salvati dalla pagina" } else { "di fabbrica (device.env)" },
+            match (ctx.from_page, ctx.factory_saved) {
+                (true, _) => "salvati dalla pagina",
+                (false, true) => "di fabbrica (salvati in flash)",
+                (false, false) => "di fabbrica (solo nel firmware: non aggiornabile dal Pi)",
+            },
         );
     });
     let _ = write!(h, "</table>");
@@ -426,6 +445,27 @@ async fn receive(
     ota.set_current_ota_state(OtaImageState::New)
         .map_err(|e| err("500 Internal Server Error", alloc::format!("{e:?}")))?;
     Ok(Reply::Reboot("text/plain", alloc::format!("immagine di {total} byte verificata e attivata nello slot {target:?}: riavvio\n")))
+}
+
+/// Riattiva il firmware dell'altro slot, dopo averlo controllato come un'immagine ricevuta.
+fn rollback(
+    flash: &mut FlashStorage<'_>,
+    pt_buf: &mut [u8; partitions::PARTITION_TABLE_MAX_LEN],
+    buf: &mut [u8],
+) -> Result<Reply, HttpError> {
+    let e500 = |e: partitions::Error| err("500 Internal Server Error", alloc::format!("{e:?}"));
+    let mut ota = OtaUpdater::new(flash, pt_buf).map_err(e500)?;
+    let (mut region, target) = ota.next_partition().map_err(e500)?;
+    let size = region.partition_size();
+    let mut magic = [0u8; 1];
+    region.read(0, &mut magic).map_err(e500)?;
+    if magic[0] != 0xE9 {
+        return Err(err("409 Conflict", "nell'altro slot non c'è un firmware"));
+    }
+    verify(&mut region, size, buf).map_err(|m| err("409 Conflict", alloc::format!("firmware dell'altro slot non valido: {m}")))?;
+    ota.activate_next_partition().map_err(e500)?;
+    ota.set_current_ota_state(OtaImageState::New).map_err(e500)?;
+    Ok(Reply::Reboot("text/plain", alloc::format!("torno al firmware dello slot {target:?}: riavvio\n")))
 }
 
 /// Controlla l'immagine scritta: header, segmenti, checksum e SHA-256 finale.

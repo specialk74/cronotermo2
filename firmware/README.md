@@ -16,8 +16,14 @@ Il server lo salva in `/home/pi/data/Cantina<AAAA><GGG>.csv`, come prima.
 `device.env` (escluso da git: contiene le password del Wi-Fi), da `device.env.example`:
 zona (`DEVICE_ID`), indirizzo del Pi (`SERVER`), nomi delle colonne (`KEY_TEMP`,
 `KEY_PRESSURE`, `KEY_HUMIDITY`), intervallo, e una o due reti Wi-Fi (la seconda è di
-riserva). Viene letto in compilazione: dopo una modifica si ricompila e si riflasha.
-Per un altro sensore senza toccare `device.env`: `DEVICE_ENV=palestra.env cargo c3`.
+riserva) e `OTA_TOKEN`. Viene letto in compilazione: dopo una modifica si ricompila e si
+riflasha. Per un altro sensore senza toccare `device.env`: `DEVICE_ENV=palestra.env cargo c3`.
+
+All'avvio un firmware compilato con un `device.env` salva quella configurazione nella flash
+(partizione `nvs`, "configurazione di fabbrica"). Il firmware generico della CI
+(`DEVICE_ENV=none`, nessun segreto dentro) usa quella: è il firmware che il Pi installa da
+solo sui sensori a ogni release che cambia `firmware/` (vedi il README principale). Un nuovo
+sensore va quindi flashato una volta via USB con il suo `device.env`.
 
 ## Collegamenti
 
@@ -65,7 +71,7 @@ Apri `http://<ip-del-sensore>/` (per Cantina `http://192.168.1.85/`):
   Le password lasciate vuote restano invariate. Per salvare serve il token (`OTA_TOKEN` di
   `device.env`); il sensore controlla i valori, li salva in flash (partizione `nvs`) e si
   riavvia.
-- **Ripristino:** cancella i parametri salvati e torna a quelli di `device.env`.
+- **Ripristino:** cancella i parametri salvati e torna a quelli di fabbrica.
 
 I parametri salvati restano anche dopo un aggiornamento OTA. Le reti Wi-Fi di `device.env`
 vengono comunque provate se quelle della pagina non funzionano, quindi una rete sbagliata non
@@ -75,8 +81,11 @@ rende il sensore irraggiungibile.
 
 Lo stesso server sulla porta 80:
 
-- `GET /version` restituisce `cronotermo-sensore <versione> <zona> <slot>`, per esempio `... Cantina Ota0`;
-- `POST /ota?token=<OTA_TOKEN>` riceve l'immagine dell'app.
+- `GET /version` restituisce `cronotermo-sensore <versione> <zona> <slot> <chip> <intervallo>`,
+  per esempio `cronotermo-sensore 0.1.9 Cantina Ota0 esp32 60`;
+- `POST /ota?token=<OTA_TOKEN>` riceve l'immagine dell'app;
+- `POST /rollback?token=<OTA_TOKEN>` torna al firmware dell'altro slot (quello di prima),
+  dopo averlo controllato.
 
 ```sh
 tools/ota.sh esp32 192.168.1.85    # compila, crea l'immagine e la invia

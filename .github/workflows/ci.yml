@@ -1,7 +1,9 @@
-# A ogni push: controlli (clippy, test) e build per il Raspberry Pi.
+# A ogni push: controlli (clippy, test) e build per il Raspberry Pi, più il firmware dei
+# sensori (ESP32, ESP32-C3) nella versione generica, senza configurazione né segreti.
 # Ogni push su main è anche una versione (tools/version.sh: 0.1.0, 0.1.1, ...),
 # pubblicata come GitHub Release, che il Pi installa da solo
-# (tools/install-release.sh --auto, da cron ogni 5 minuti).
+# (tools/install-release.sh --auto, da cron ogni 5 minuti); poi il Pi passa il firmware
+# ai sensori via rete (tools/update-sensors.sh, solo se è cambiato).
 
 name: CI
 
@@ -67,19 +69,137 @@ jobs:
         run: cargo test
 
       - name: Script di installazione (bash -n)
-        run: bash -n tools/install-release.sh tools/version.sh
+        run: bash -n tools/install-release.sh tools/version.sh tools/update-sensors.sh
 
       - name: Server per il Raspberry Pi
         run: cargo zigbuild --release --target "$PI_TARGET"
 
+      - uses: actions/upload-artifact@v7
+        with:
+          name: server
+          path: target/${{ env.PI_TARGET }}/release/cronotermo
+          retention-days: 1
+
+  # Firmware generico dei sensori (DEVICE_ENV=none): la configurazione, Wi-Fi e token
+  # compresi, è nella flash di ogni sensore, quindi il binario è lo stesso per tutti e
+  # può stare in una release pubblica. La sua versione è quella dell'ultimo commit che ha
+  # cambiato il firmware: il Pi aggiorna i sensori solo quando cambia davvero.
+  firmware:
+    name: Firmware ${{ matrix.chip }}
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        include:
+          - chip: esp32
+            target: xtensa-esp32-none-elf
+            alias: build-esp32
+            toolchain: "+esp"
+            std: -Zbuild-std=core,alloc
+          - chip: esp32c3
+            target: riscv32imc-unknown-none-elf
+            alias: build-c3
+            toolchain: ""
+            std: ""
+    defaults:
+      run:
+        working-directory: firmware
+    env:
+      DEVICE_ENV: none
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Versione del firmware
+        run: |
+          commit=$(git log -1 --format=%H -- src Cargo.toml Cargo.lock build.rs .cargo partitions.csv)
+          version=$(../tools/version.sh "$commit")
+          echo "CRONOTERMO_FW_VERSION=$version" >> "$GITHUB_ENV"
+          echo "### Firmware ${{ matrix.chip }} $version (commit ${commit:0:7})" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Toolchain Xtensa (espup)
+        if: matrix.chip == 'esp32'
+        uses: esp-rs/xtensa-toolchain@v1.7.0
+        with:
+          default: false
+          buildtargets: esp32
+          ldproxy: false
+
+      - name: Toolchain RISC-V
+        if: matrix.chip == 'esp32c3'
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: riscv32imc-unknown-none-elf
+          components: clippy
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: firmware
+          key: ${{ matrix.chip }}
+
+      # espflash non ha un manifest in install-action: cargo-binstall (binario della release),
+      # o in ultima istanza la compilazione, che vuole libudev
+      - name: Librerie per espflash
+        run: sudo apt-get install -y --no-install-recommends libudev-dev
+
+      - name: espflash
+        uses: taiki-e/install-action@v2
+        with:
+          tool: espflash@4
+
+      - name: Clippy
+        run: cargo ${{ matrix.toolchain }} clippy --release --features ${{ matrix.chip }} --target ${{ matrix.target }} ${{ matrix.std }} -- -D warnings
+
+      - name: Build e immagine OTA
+        run: |
+          cargo ${{ matrix.toolchain }} ${{ matrix.alias }}
+          mkdir -p dist
+          image=dist/cronotermo-sensore-${{ matrix.chip }}.bin
+          espflash save-image --chip ${{ matrix.chip }} target/${{ matrix.target }}/release/cronotermo-sensore "$image"
+          # immagine ESP (magic 0xE9) con la versione dentro
+          [[ $(head -c1 "$image" | od -An -tx1 | tr -d ' ') == e9 ]]
+          grep -aqF "$CRONOTERMO_FW_VERSION" "$image"
+          echo "$CRONOTERMO_FW_VERSION" > dist/VERSION
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: firmware-${{ matrix.chip }}
+          path: firmware/dist/
+          retention-days: 1
+
+  package:
+    name: Pacchetto per il Raspberry Pi
+    needs: [build, firmware]
+    runs-on: ubuntu-latest
+    env:
+      CRONOTERMO_VERSION: ${{ needs.build.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0 # note della release
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: server
+          path: server
+
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: firmware-*
+          path: firmware-dist
+          merge-multiple: true
+
       - name: Pacchetto
         run: |
           pkg="cronotermo-$CRONOTERMO_VERSION-$PI_TARGET"
-          mkdir -p "dist/$pkg"
-          cp "target/$PI_TARGET/release/cronotermo" "dist/$pkg/"
-          cp deploy/cronotermo.service tools/install-release.sh tools/update.env.example "dist/$pkg/"
+          mkdir -p "dist/$pkg/firmware"
+          install -m 755 server/cronotermo "dist/$pkg/cronotermo"
+          cp deploy/cronotermo.service tools/install-release.sh tools/update-sensors.sh tools/update.env.example "dist/$pkg/"
           # la versione deve essere dentro il binario: install-release.sh la controlla
           grep -aqF "$CRONOTERMO_VERSION" "dist/$pkg/cronotermo"
+          # firmware dei sensori: le due immagini hanno la stessa versione
+          cp firmware-dist/*.bin firmware-dist/VERSION "dist/$pkg/firmware/"
+          (cd "dist/$pkg/firmware" && sha256sum -- *.bin > SHA256SUMS && cat VERSION SHA256SUMS)
           tar -C dist -czf "dist/$pkg.tar.gz" "$pkg"
           (cd dist && sha256sum "$pkg.tar.gz" > "$pkg.tar.gz.sha256")
 
@@ -104,7 +224,7 @@ jobs:
 
   release:
     name: Release
-    needs: build
+    needs: [build, package]
     # solo main di questo repository, dopo un push o un merge automatico (mai le pull request)
     if: >-
       (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
@@ -152,7 +272,7 @@ jobs:
   # Poi la CI gira su main e crea la release, che il Pi installa da solo.
   automerge:
     name: Unione automatica (Dependabot, minori e patch)
-    needs: build
+    needs: [build, package]
     if: >-
       github.event_name == 'pull_request'
       && github.event.pull_request.user.login == 'dependabot[bot]'

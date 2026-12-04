@@ -34,7 +34,15 @@ PORT=19099 DATA_DIR=/tmp/data cargo run
 Ogni push su `main` è una versione (`tools/version.sh`: MAJOR.MINOR da Cargo.toml, PATCH +
 numero di commit) pubblicata come GitHub Release `vX.Y.Z` con
 `cronotermo-X.Y.Z-armv7-unknown-linux-musleabihf.tar.gz` (binario, unit systemd,
-`install-release.sh`) e il suo `.sha256`. Si tengono le ultime 5 release.
+`install-release.sh`, `update-sensors.sh`, firmware dei sensori) e il suo `.sha256`. Si
+tengono le ultime 5 release.
+
+Il firmware dei sensori (`firmware/`) viene compilato per ESP32 ed ESP32-C3 nella versione
+generica (`DEVICE_ENV=none`): niente zona, Wi-Fi o token dentro il binario, che usa la
+configurazione salvata nella flash di ogni sensore. Per questo può stare in una release
+pubblica ed è lo stesso per tutti i sensori. La sua versione è quella dell'ultimo commit che
+ha cambiato il firmware (`tools/version.sh <commit>`), quindi un push che tocca solo il
+server non aggiorna i sensori.
 
 Dependabot apre ogni lunedì le pull request di aggiornamento; minori e patch vengono unite
 da sole se la CI passa, e diventano una release.
@@ -55,6 +63,30 @@ In `~/cronotermo-rs` sul Pi:
   indietro a mano.
 - Log: `~/cronotermo-rs/auto-update.log`.
 
+## Aggiornamento automatico dei sensori
+
+`install-release.sh` mette il firmware della release in `~/cronotermo-rs/firmware/`.
+`update-sensors.sh --auto`, da cron ogni 5 minuti, lo passa ai sensori di `SENSORS`
+(`update.env`), uno alla volta:
+
+1. `GET /version` del sensore: versione, zona, chip e intervallo. Se ha già la versione della
+   release, o è spento, non fa niente.
+2. `POST /ota` con l'immagine del suo chip e il token `SENSOR_OTA_TOKEN`. Il sensore la
+   controlla (chip, checksum, SHA-256) prima di attivarla.
+3. Aspetta che torni in rete con la versione nuova.
+4. Se prima mandava dati, aspetta che ne arrivino di nuovi nei CSV della zona. Se non
+   arrivano entro due intervalli più due minuti, `POST /rollback` lo riporta al firmware di
+   prima (l'altro slot OTA).
+
+Al primo problema si ferma, avvisa su Telegram e non ritenta quella versione su quel sensore
+(`.sensori/<ip>.fallita`). Se il sensore non torna in rete serve il cavo USB.
+
+Un sensore deve avere la configurazione di fabbrica in flash, scritta la prima volta da un
+firmware compilato con il suo `device.env` (flash via USB o `firmware/tools/ota.sh`): la
+pagina del sensore mostra "Parametri: di fabbrica (salvati in flash)". Un firmware compilato
+in locale si chiama `X.Y.Z-dev` e il Pi lo sostituisce con quello della release: per provarne
+uno senza che venga sostituito, togli il sensore da `SENSORS`.
+
 Installazione (una volta):
 
 ```sh
@@ -62,7 +94,9 @@ mkdir -p ~/cronotermo-rs && cd ~/cronotermo-rs
 curl -fsSLO https://raw.githubusercontent.com/specialk74/cronotermo2/main/tools/install-release.sh
 chmod +x install-release.sh
 curl -fsSL -o update.env https://raw.githubusercontent.com/specialk74/cronotermo2/main/tools/update.env.example
-( crontab -l; echo '*/5 * * * * $HOME/cronotermo-rs/install-release.sh --auto >> $HOME/cronotermo-rs/auto-update.log 2>&1' ) | crontab -
+( crontab -l; echo '*/5 * * * * $HOME/cronotermo-rs/install-release.sh --auto >> $HOME/cronotermo-rs/auto-update.log 2>&1'
+  echo '*/5 * * * * $HOME/cronotermo-rs/update-sensors.sh --auto >> $HOME/cronotermo-rs/auto-update.log 2>&1' ) | crontab -
+chmod 600 update.env   # poi SENSORS e SENSOR_OTA_TOKEN
 ```
 
 Il servizio gira come root, come prima, perché i CSV in `/home/pi/data` sono di root.

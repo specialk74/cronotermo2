@@ -12,6 +12,8 @@
 # Configurazione: update.env accanto a questo script (vedi tools/update.env.example).
 # Il pacchetto della release porta anche la versione nuova di questo script e
 # dell'unit systemd: dopo un'installazione riuscita sostituiscono quelli attuali.
+# Porta anche il firmware dei sensori (cartella firmware/) e update-sensors.sh, che lo
+# installa sui sensori via rete (cron, vedi README).
 
 set -euo pipefail
 
@@ -173,6 +175,16 @@ for kind in cronotermo-prima unit-prima; do
     # i nomi finiscono con la data (AAAAMMGG-HHMMSS): ordine per nome = ordine nel tempo
     { ls -1d "$DIR/backup/$kind"-[0-9]* 2>/dev/null || true; } | sort | head -n "-$KEEP_BACKUPS" | xargs -r rm -f
 done
+# firmware dei sensori e il suo script (li usa update-sensors.sh, da cron)
+if [[ -d $new/firmware ]]; then
+    rm -rf "$DIR/firmware.new" && cp -r "$new/firmware" "$DIR/firmware.new"
+    rm -rf "$DIR/firmware.old" && { [[ ! -d $DIR/firmware ]] || mv "$DIR/firmware" "$DIR/firmware.old"; }
+    mv "$DIR/firmware.new" "$DIR/firmware" && rm -rf "$DIR/firmware.old"
+fi
+if [[ -f $new/update-sensors.sh ]]; then
+    cp "$new/update-sensors.sh" "$DIR/update-sensors.sh.new" && chmod 755 "$DIR/update-sensors.sh.new" \
+        && mv "$DIR/update-sensors.sh.new" "$DIR/update-sensors.sh"
+fi
 log "v$VERSION installata e verificata"
 [[ $NOTIFY_SUCCESS == 1 ]] && telegram "✅ Cronotermo aggiornato alla versione $VERSION"
 # questo script per ultimo: bash lo legge mentre gira, quindi va sostituito con un rename

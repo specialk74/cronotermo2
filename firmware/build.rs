@@ -1,6 +1,10 @@
 //! Oltre al linker (come il template di esp-generate), legge `device.env`: la
-//! configurazione del dispositivo (Wi-Fi, server, chiavi delle colonne), che finisce nel
-//! binario come variabili d'ambiente di compilazione (`env!` in src/config.rs).
+//! configurazione del dispositivo (Wi-Fi, server, chiavi delle colonne, token), che finisce
+//! nel binario come variabili d'ambiente di compilazione (`env!` in src/config.rs).
+//!
+//! `DEVICE_ENV=none` compila un firmware generico, senza configurazione né segreti: è quello
+//! della CI, pubblicato nelle release e installato dal Pi via OTA. Usa la configurazione già
+//! salvata nella flash del sensore (src/config.rs).
 
 use std::collections::BTreeMap;
 
@@ -25,6 +29,7 @@ fn main() {
         check_xtensa_linker_available();
     }
     device_config();
+    println!("cargo:rerun-if-env-changed=CRONOTERMO_FW_VERSION");
     // make sure linkall.x is the last linker script (otherwise might cause problems with flip-link)
     println!("cargo:rustc-link-arg=-Tlinkall.x");
 }
@@ -165,9 +170,16 @@ fn device_config() {
     // DEVICE_ENV=altro.env per un altro sensore (es. Palestra) senza toccare device.env
     let path = std::env::var("DEVICE_ENV").unwrap_or_else(|_| "device.env".into());
     println!("cargo:rerun-if-env-changed=DEVICE_ENV");
+    if path == "none" {
+        for (k, default) in KEYS {
+            println!("cargo:rustc-env=CFG_{k}={}", default.unwrap_or(""));
+        }
+        return;
+    }
     println!("cargo:rerun-if-changed={path}");
     let content = std::fs::read_to_string(&path).unwrap_or_else(|e| {
-        panic!("{path}: {e}\nCopia device.env.example in device.env e completalo.")
+        panic!("{path}: {e}\nCopia device.env.example in device.env e completalo \
+(oppure DEVICE_ENV=none per il firmware generico).")
     });
     let mut values = BTreeMap::new();
     for (n, line) in content.lines().enumerate() {

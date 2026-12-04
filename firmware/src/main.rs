@@ -80,21 +80,17 @@ async fn main(spawner: Spawner) -> ! {
 
     // parametri: salvati in flash dalla pagina web, altrimenti quelli di device.env
     let mut flash = FlashStorage::new(peripherals.FLASH);
-    let (cfg, stored) = config::load(&mut flash);
+    let config::Loaded { cfg, factory, from_page, factory_saved } = config::load(&mut flash);
     static CONFIG: StaticCell<Config> = StaticCell::new();
     let cfg: &'static Config = CONFIG.init(cfg);
     info!(
         "cronotermo-sensore {} - zona \"{}\" -> http://{}/data3 ogni {} s (parametri {})",
-        env!("CARGO_PKG_VERSION"),
+        config::VERSION,
         cfg.device_id,
         cfg.server,
         cfg.interval_secs,
-        if stored { "salvati dalla pagina" } else { "di device.env" }
+        if from_page { "salvati dalla pagina" } else { "di fabbrica" }
     );
-    let server = cfg
-        .server_addr()
-        .or_else(|| Config::defaults().server_addr())
-        .expect("SERVER in device.env non valido (atteso IP:porta)");
 
     // LED e sensore
     #[cfg(feature = "esp32")]
@@ -122,9 +118,17 @@ async fn main(spawner: Spawner) -> ! {
         RESOURCES.init(StackResources::new()),
         seed,
     );
-    spawner.spawn(wifi_task(controller, cfg.networks()).expect("task Wi-Fi"));
+    spawner.spawn(wifi_task(controller, cfg.networks(&factory)).expect("task Wi-Fi"));
     spawner.spawn(net_task(runner).expect("task rete"));
-    spawner.spawn(web::web_task(stack, flash, cfg, stored).expect("task web"));
+    spawner.spawn(web::web_task(stack, flash, cfg, from_page, factory_saved).expect("task web"));
+
+    // senza server non si misura, ma la pagina web resta raggiungibile per correggerlo
+    let Some(server) = cfg.server_addr().or_else(|| factory.server_addr()) else {
+        error!("SERVER non valido (atteso IP:porta): correggilo dalla pagina web o da device.env");
+        loop {
+            Timer::after(Duration::from_secs(3600)).await;
+        }
+    };
 
     let interval = Duration::from_secs(cfg.interval_secs.into());
     let mut buf = [0u8; 1024];
@@ -213,6 +217,10 @@ async fn wait_for_network(stack: Stack<'_>) {
 /// di device.env).
 #[embassy_executor::task]
 async fn wifi_task(mut controller: WifiController<'static>, networks: Vec<(String, String)>) {
+    if networks.is_empty() {
+        error!("nessuna rete Wi-Fi configurata: flasha via USB con un device.env");
+        return;
+    }
     let mut next = 0;
     loop {
         let (ssid, password) = &networks[next % networks.len()];

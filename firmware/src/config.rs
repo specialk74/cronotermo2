@@ -1,12 +1,17 @@
-//! Configurazione del dispositivo.
+//! Configurazione del dispositivo, in due blocchi nella partizione `nvs` della flash:
 //!
-//! I default vengono da `device.env` in compilazione (build.rs). Quelli cambiati dalla pagina
-//! web (`src/web.rs`) sono salvati nella partizione `nvs` della flash e all'avvio prendono il
-//! posto dei default. Formato: `CTS1`, lunghezza (u16 LE), testo `CHIAVE=valore` una per riga,
-//! primi 8 byte dello SHA-256 del testo. Se il blocco è assente o rovinato valgono i default.
+//! - **di fabbrica** (settore 1): quella di `device.env`, token compreso. La scrive il firmware
+//!   compilato con un `device.env` (flash via USB o OTA da `tools/ota.sh`) quando non c'è o è
+//!   diversa. Il firmware generico della CI (`DEVICE_ENV=none`) non ha configurazione propria
+//!   e usa questa: per questo può essere lo stesso binario per tutti i sensori.
+//! - **della pagina** (settore 0): i parametri cambiati da `src/web.rs`; il ripristino la
+//!   cancella e si torna a quella di fabbrica.
 //!
-//! Le reti Wi-Fi di `device.env` restano sempre come ultima scelta: una rete sbagliata salvata
-//! dalla pagina non rende il sensore irraggiungibile.
+//! Formato di ogni blocco: magic (`CTF1` / `CTS1`), lunghezza (u16 LE), testo `CHIAVE=valore`
+//! una per riga, primi 8 byte dello SHA-256 del testo. Un blocco assente o rovinato non conta.
+//!
+//! Le reti Wi-Fi di fabbrica restano sempre come ultima scelta: una rete sbagliata salvata
+//! dalla pagina non rende il sensore irraggiungibile. Il token si cambia solo da device.env.
 
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
@@ -14,10 +19,21 @@ use alloc::vec::Vec;
 use esp_bootloader_esp_idf::partitions::{self, DataPartitionSubType, FlashStorage, PartitionType};
 use sha2::{Digest, Sha256};
 
-/// Segreto per la pagina dei parametri e per `POST /ota`; solo da device.env.
-pub const OTA_TOKEN: &str = env!("CFG_OTA_TOKEN");
+/// Versione del firmware: quella della CI (tools/version.sh), oppure `<Cargo.toml>-dev` per
+/// una compilazione locale, che il Pi sostituisce con quella della release.
+pub const VERSION: &str = match option_env!("CRONOTERMO_FW_VERSION") {
+    Some(v) => v,
+    None => concat!(env!("CARGO_PKG_VERSION"), "-dev"),
+};
 
-const MAGIC: &[u8; 4] = b"CTS1";
+/// Un blocco di configurazione nella partizione nvs.
+#[derive(Clone, Copy)]
+struct Block {
+    magic: &'static [u8; 4],
+    offset: u32,
+}
+const USER: Block = Block { magic: b"CTS1", offset: 0 };
+const FACTORY: Block = Block { magic: b"CTF1", offset: 0x1000 };
 const MAX_LEN: usize = 2048;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -34,6 +50,8 @@ pub struct Config {
     pub wifi_password: String,
     pub wifi_ssid2: String,
     pub wifi_password2: String,
+    /// Segreto per la pagina dei parametri, `POST /ota` e `POST /rollback`.
+    pub ota_token: String,
 }
 
 /// Nome nel formato salvato (uguale a device.env), etichetta della pagina, è una password.
@@ -51,7 +69,8 @@ pub const FIELDS: [(&str, &str, bool); 10] = [
 ];
 
 impl Config {
-    pub fn defaults() -> Self {
+    /// Quella compilata da device.env (vuota nel firmware generico).
+    fn compiled() -> Self {
         Config {
             device_id: env!("CFG_DEVICE_ID").into(),
             server: env!("CFG_SERVER").into(),
@@ -63,7 +82,13 @@ impl Config {
             wifi_password: env!("CFG_WIFI_PASSWORD").into(),
             wifi_ssid2: env!("CFG_WIFI_SSID2").into(),
             wifi_password2: env!("CFG_WIFI_PASSWORD2").into(),
+            ota_token: env!("CFG_OTA_TOKEN").into(),
         }
+    }
+
+    /// Ha almeno quello che serve per lavorare (zona e rete).
+    pub fn is_configured(&self) -> bool {
+        !self.device_id.is_empty() && !self.wifi_ssid.is_empty()
     }
 
     pub fn get(&self, key: &str) -> String {
@@ -78,6 +103,7 @@ impl Config {
             "WIFI_PASSWORD" => self.wifi_password.clone(),
             "WIFI_SSID2" => self.wifi_ssid2.clone(),
             "WIFI_PASSWORD2" => self.wifi_password2.clone(),
+            "OTA_TOKEN" => self.ota_token.clone(),
             _ => String::new(),
         }
     }
@@ -144,6 +170,12 @@ impl Config {
                     self.wifi_password2 = value.into();
                 }
             }
+            "OTA_TOKEN" => {
+                if !value.is_empty() && !(16..=64).contains(&value.len()) {
+                    return Err("Token: da 16 a 64 caratteri".into());
+                }
+                self.ota_token = column(value)?;
+            }
             _ => return Err(alloc::format!("campo sconosciuto {key}")),
         }
         Ok(())
@@ -153,9 +185,9 @@ impl Config {
         parse_server(&self.server)
     }
 
-    /// Reti da provare in ordine: quelle configurate, poi quelle di device.env.
-    pub fn networks(&self) -> Vec<(String, String)> {
-        let d = Config::defaults();
+    /// Reti da provare in ordine: quelle configurate, poi quelle di fabbrica.
+    pub fn networks(&self, factory: &Config) -> Vec<(String, String)> {
+        let d = factory;
         let mut list: Vec<(String, String)> = Vec::new();
         for (s, p) in [
             (&self.wifi_ssid, &self.wifi_password),
@@ -170,9 +202,11 @@ impl Config {
         list
     }
 
-    fn serialize(&self) -> String {
+    /// Testo del blocco; il token solo in quello di fabbrica.
+    fn serialize(&self, with_token: bool) -> String {
         let mut text = String::new();
-        for (key, _, _) in FIELDS {
+        let token = with_token.then_some("OTA_TOKEN");
+        for key in FIELDS.iter().map(|(k, _, _)| *k).chain(token) {
             text.push_str(key);
             text.push('=');
             text.push_str(&self.get(key));
@@ -181,11 +215,15 @@ impl Config {
         text
     }
 
-    fn parse(text: &str) -> Self {
-        let mut cfg = Config::defaults();
+    /// Applica un blocco salvato sopra `base`.
+    fn parse(base: &Config, text: &str, with_token: bool) -> Self {
+        let mut cfg = base.clone();
         for line in text.lines() {
             if let Some((k, v)) = line.split_once('=') {
-                // un valore non più valido resta quello di default
+                if k == "OTA_TOKEN" && !with_token {
+                    continue;
+                }
+                // un valore non più valido resta quello di base
                 let _ = cfg.set(k, v);
             }
         }
@@ -217,12 +255,12 @@ fn with_nvs<R>(
     f(&mut entry.as_flash_region(flash))
 }
 
-/// Configurazione salvata, oppure i default; il bool dice se era salvata.
-pub fn load(flash: &mut FlashStorage<'_>) -> (Config, bool) {
-    let stored = with_nvs(flash, |region| {
+/// Testo di un blocco, se presente e integro.
+fn read_block(flash: &mut FlashStorage<'_>, block: Block) -> Result<Option<String>, partitions::Error> {
+    with_nvs(flash, |region| {
         let mut head = [0u8; 6];
-        region.read(0, &mut head)?;
-        if &head[..4] != MAGIC {
+        region.read(block.offset, &mut head)?;
+        if &head[..4] != block.magic {
             return Ok(None);
         }
         let len = u16::from_le_bytes([head[4], head[5]]) as usize;
@@ -230,34 +268,85 @@ pub fn load(flash: &mut FlashStorage<'_>) -> (Config, bool) {
             return Ok(None);
         }
         let mut data = alloc::vec![0u8; len + 8];
-        region.read(6, &mut data)?;
+        region.read(block.offset + 6, &mut data)?;
         let (text, sum) = data.split_at(len);
         if checksum(text) != sum {
             return Ok(None);
         }
-        Ok(core::str::from_utf8(text).ok().map(Config::parse))
-    });
-    match stored {
-        Ok(Some(cfg)) => (cfg, true),
-        Ok(None) => (Config::defaults(), false),
-        Err(e) => {
-            log::warn!("configurazione: partizione nvs non leggibile ({e:?}), uso i default");
-            (Config::defaults(), false)
+        Ok(String::from_utf8(text.into()).ok())
+    })
+}
+
+fn write_block(flash: &mut FlashStorage<'_>, block: Block, text: &str) -> Result<(), partitions::Error> {
+    let mut data = Vec::with_capacity(text.len() + 14);
+    data.extend_from_slice(block.magic);
+    data.extend_from_slice(&(text.len() as u16).to_le_bytes());
+    data.extend_from_slice(text.as_bytes());
+    data.extend_from_slice(&checksum(text.as_bytes()));
+    with_nvs(flash, |region| region.write(block.offset, &data))
+}
+
+pub struct Loaded {
+    /// quella in uso
+    pub cfg: Config,
+    /// quella di fabbrica: reti di riserva e destinazione del ripristino
+    pub factory: Config,
+    /// `cfg` viene dalla pagina web
+    pub from_page: bool,
+    /// la configurazione di fabbrica è in flash (serve al firmware generico della CI)
+    pub factory_saved: bool,
+}
+
+/// Legge i due blocchi; se il firmware è compilato con un device.env, aggiorna quello di
+/// fabbrica.
+pub fn load(flash: &mut FlashStorage<'_>) -> Loaded {
+    let compiled = Config::compiled();
+    let read = |flash: &mut FlashStorage<'_>, block| {
+        read_block(flash, block).unwrap_or_else(|e| {
+            log::warn!("configurazione: partizione nvs non leggibile ({e:?})");
+            None
+        })
+    };
+
+    let stored = read(flash, FACTORY).map(|t| Config::parse(&compiled, &t, true));
+    let mut factory_saved = stored.is_some();
+    let factory = if compiled.is_configured() {
+        if stored.as_ref() != Some(&compiled) {
+            factory_saved = match write_block(flash, FACTORY, &compiled.serialize(true)) {
+                // riletta: deve tornare uguale
+                Ok(()) => read(flash, FACTORY).map(|t| Config::parse(&compiled, &t, true)).as_ref() == Some(&compiled),
+                Err(e) => {
+                    log::error!("configurazione di fabbrica non salvata: {e:?}");
+                    false
+                }
+            };
+            if factory_saved {
+                log::info!("configurazione di fabbrica salvata in flash (da device.env)");
+            }
         }
+        compiled
+    } else {
+        stored.unwrap_or_else(|| {
+            log::error!("firmware generico senza configurazione di fabbrica in flash: flasha via USB con un device.env");
+            compiled
+        })
+    };
+
+    match read(flash, USER).map(|t| Config::parse(&factory, &t, false)) {
+        Some(mut cfg) => {
+            cfg.ota_token = factory.ota_token.clone();
+            Loaded { cfg, factory, from_page: true, factory_saved }
+        }
+        None => Loaded { cfg: factory.clone(), factory, from_page: false, factory_saved },
     }
 }
 
+/// Parametri della pagina web.
 pub fn save(flash: &mut FlashStorage<'_>, cfg: &Config) -> Result<(), partitions::Error> {
-    let text = cfg.serialize();
-    let mut block = Vec::with_capacity(text.len() + 14);
-    block.extend_from_slice(MAGIC);
-    block.extend_from_slice(&(text.len() as u16).to_le_bytes());
-    block.extend_from_slice(text.as_bytes());
-    block.extend_from_slice(&checksum(text.as_bytes()));
-    with_nvs(flash, |region| region.write(0, &block))
+    write_block(flash, USER, &cfg.serialize(false))
 }
 
-/// Torna ai default di device.env cancellando il blocco salvato.
+/// Torna alla configurazione di fabbrica cancellando i parametri della pagina.
 pub fn reset(flash: &mut FlashStorage<'_>) -> Result<(), partitions::Error> {
-    with_nvs(flash, |region| region.write(0, &[0xFF; 6]))
+    with_nvs(flash, |region| region.write(USER.offset, &[0xFF; 6]))
 }
