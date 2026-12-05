@@ -1,6 +1,9 @@
 //! Generatore SVG minimale che riproduce il grafico matplotlib del Python:
 //! una linea per serie, tick orari, griglia maggiore/minore, etichette Y su entrambi i lati,
 //! ultimo valore sul bordo destro e annotazioni di massimo e minimo.
+//!
+//! I dati delle serie finiscono anche nell'attributo `data-chart` dell'SVG: lo script
+//! [`HOVER_JS`] della pagina li usa per mostrare orario e valori sotto il mouse.
 
 use std::fmt::Write;
 
@@ -21,6 +24,8 @@ pub struct Chart {
     pub series: Vec<Series>,
     /// Ultimo valore / massimo / minimo.
     pub annotate: bool,
+    /// Unità dei valori nel riquadro del mouse (es. "°C").
+    pub unit: String,
 }
 
 /// Bordo bianco attorno alle annotazioni, per leggerle sopra le linee.
@@ -200,9 +205,115 @@ impl Chart {
         }
 
         s.push_str("</svg>");
+
+        // dati per il riquadro del mouse: secondi da x0 e valore, solo i campioni validi
+        let data = serde_json::json!({
+            "x0": x0.num_seconds_from_midnight(),
+            "span": span,
+            "ml": ML, "pw": pw, "mt": MT, "ph": ph,
+            "ylo": ylo, "yhi": yhi,
+            "unit": self.unit,
+            "series": self.series.iter().enumerate().map(|(i, se)| serde_json::json!({
+                "label": se.label,
+                "color": PALETTE[i % PALETTE.len()],
+                "p": se.points.iter()
+                    .filter_map(|(t, v)| v.map(|v| ((*t - x0).num_seconds(), (v * 100.0).round() / 100.0)))
+                    .collect::<Vec<_>>(),
+            })).collect::<Vec<_>>(),
+        });
+        let open = s.find('>').unwrap();
+        s.insert_str(open, &format!(r#" data-chart="{}""#, esc(&data.to_string())));
         s
     }
 }
+
+/// Script della pagina: sopra ogni SVG con `data-chart`, al passaggio del mouse (o del dito)
+/// mostra una linea verticale, un punto su ogni serie e un riquadro con orario e valori.
+pub const HOVER_JS: &str = r#"
+document.querySelectorAll('svg[data-chart]').forEach(function (svg) {
+  var c = JSON.parse(svg.getAttribute('data-chart'));
+  var NS = 'http://www.w3.org/2000/svg';
+  var el = function (name, attrs, parent) {
+    var e = document.createElementNS(NS, name);
+    for (var k in attrs) e.setAttribute(k, attrs[k]);
+    parent.appendChild(e);
+    return e;
+  };
+  var g = el('g', { 'pointer-events': 'none', display: 'none' }, svg);
+  var line = el('line', { y1: c.mt, y2: c.mt + c.ph, stroke: '#444', 'stroke-dasharray': '4 3' }, g);
+  var dots = c.series.map(function (s) {
+    return el('circle', { r: 5, fill: s.color, stroke: 'white', 'stroke-width': 2 }, g);
+  });
+  var tip = document.createElement('div');
+  tip.className = 'tip';
+  document.body.appendChild(tip);
+  var px = function (t) { return c.ml + t / c.span * c.pw; };
+  var py = function (v) { return c.mt + (c.yhi - v) / (c.yhi - c.ylo) * c.ph; };
+  var hhmm = function (t) {
+    var m = Math.floor(((c.x0 + t) % 86400) / 60);
+    return String(Math.floor(m / 60)).padStart(2, '0') + ':' + String(m % 60).padStart(2, '0');
+  };
+  // campione più vicino a t (i campioni sono in ordine di tempo)
+  var nearest = function (p, t) {
+    if (!p.length) return null;
+    var lo = 0, hi = p.length - 1;
+    while (hi - lo > 1) { var mid = (lo + hi) >> 1; if (p[mid][0] < t) lo = mid; else hi = mid; }
+    return Math.abs(p[lo][0] - t) <= Math.abs(p[hi][0] - t) ? p[lo] : p[hi];
+  };
+  var hide = function () { g.style.display = 'none'; tip.style.display = 'none'; };
+  var pt = svg.createSVGPoint();
+  var move = function (e) {
+    window.lastPointer = Date.now();
+    pt.x = e.clientX; pt.y = e.clientY;
+    var q = pt.matrixTransform(svg.getScreenCTM().inverse());
+    if (q.x < c.ml || q.x > c.ml + c.pw || q.y < c.mt || q.y > c.mt + c.ph) return hide();
+    var t = (q.x - c.ml) / c.pw * c.span;
+    var best = null;
+    tip.textContent = '';
+    var head = document.createElement('div');
+    head.className = 'tip-time';
+    tip.appendChild(head);
+    c.series.forEach(function (s, i) {
+      var n = nearest(s.p, t);
+      // oltre 10 minuti dal mouse: buco nei dati, la serie non compare
+      if (!n || Math.abs(n[0] - t) > 600) { dots[i].setAttribute('display', 'none'); return; }
+      dots[i].setAttribute('display', 'inline');
+      dots[i].setAttribute('cx', px(n[0]));
+      dots[i].setAttribute('cy', py(n[1]));
+      if (best === null || Math.abs(n[0] - t) < Math.abs(best - t)) best = n[0];
+      var row = document.createElement('div');
+      var dot = document.createElement('span');
+      dot.style.color = s.color;
+      dot.textContent = '● ';
+      var val = document.createElement('b');
+      val.textContent = n[1].toFixed(2) + ' ' + c.unit;
+      row.appendChild(dot);
+      row.appendChild(document.createTextNode(s.label + ': '));
+      row.appendChild(val);
+      tip.appendChild(row);
+    });
+    if (best === null) return hide();
+    head.textContent = hhmm(best);
+    line.setAttribute('x1', px(best));
+    line.setAttribute('x2', px(best));
+    g.style.display = 'inline';
+    tip.style.display = 'block';
+    var x = e.clientX + 16, y = e.clientY + 16;
+    if (x + tip.offsetWidth > window.innerWidth - 4) x = e.clientX - tip.offsetWidth - 16;
+    if (y + tip.offsetHeight > window.innerHeight - 4) y = e.clientY - tip.offsetHeight - 16;
+    tip.style.left = Math.max(4, x) + 'px';
+    tip.style.top = Math.max(4, y) + 'px';
+  };
+  svg.addEventListener('pointermove', move);
+  svg.addEventListener('pointerdown', move);
+  svg.addEventListener('pointerleave', hide);
+});
+"#;
+
+/// Stile del riquadro del mouse.
+pub const HOVER_CSS: &str = ".tip{position:fixed;display:none;pointer-events:none;background:#fff;border:1px solid #bbb;\
+border-radius:6px;padding:6px 10px;font-size:14px;line-height:1.5;box-shadow:0 2px 8px #0003;white-space:nowrap;z-index:9}\
+.tip-time{font-weight:bold;margin-bottom:2px}svg[data-chart]{touch-action:pan-y}";
 
 fn floor_hour(t: NaiveDateTime) -> NaiveDateTime {
     t.date().and_hms_opt(t.hour(), 0, 0).unwrap()
@@ -245,13 +356,17 @@ mod tests {
                 points: vec![(t, Some(1.0)), (t + Duration::minutes(1), None), (t + Duration::minutes(2), Some(2.0))],
             }],
             annotate: true,
+            unit: "°C".into(),
         };
         let svg = c.to_svg(800.0, 400.0);
+        // dati per il mouse: secondi da x0 (10:00) e valori, senza il campione mancante
+        assert!(svg.contains("data-chart=\"{"));
+        assert!(svg.contains("[[0,1.0],[120,2.0]]"));
         assert!(svg.contains("A&lt;b&gt;"));
         // il valore mancante spezza la linea: due tratti, cioè due "M" nel path della serie
         let line = svg.split("<path d=\"").find(|p| p.contains("stroke-width=\"1.5\"")).unwrap();
         assert_eq!(line.split('"').next().unwrap().matches('M').count(), 2);
-        let empty = Chart { title: "E".into(), series: vec![], annotate: true }.to_svg(800.0, 400.0);
+        let empty = Chart { title: "E".into(), series: vec![], annotate: true, unit: String::new() }.to_svg(800.0, 400.0);
         assert!(empty.contains("Nessun dato"));
     }
 }

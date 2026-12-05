@@ -8,7 +8,7 @@
 //! - `POST /data4`   `{"id": zona, ..}` → accoda `<zona>.csv`
 //! - `GET  /plot[?days=N][&watt]` → pagina HTML con lo stato dei dispositivi (LED verde se
 //!   hanno mandato dati negli ultimi `ONLINE_MINUTES`, rosso altrimenti) e il grafico del giorno;
-//!   si ricarica da sola ogni minuto
+//!   orario e valori sotto il mouse; si ricarica da sola ogni minuto
 //! - `GET  /version` → versione del programma (usata da `tools/install-release.sh`)
 
 mod config;
@@ -246,11 +246,13 @@ async fn plot_page(State(st): State<Arc<AppState>>, Query(params): Query<Vec<(St
                 title: format!("Watt-h - {date}"),
                 series: vec![Series { label: "Watt-h".into(), points: wh }],
                 annotate: false,
+                unit: "Wh".into(),
             };
             let bottom = Chart {
                 title: format!("Watt - {date}"),
                 series: vec![Series { label: "Watt".into(), points: w }],
                 annotate: false,
+                unit: "W".into(),
             };
             Ok(format!("{leds}{}{}", top.to_svg(1600.0, 800.0), bottom.to_svg(1600.0, 800.0)))
         } else {
@@ -261,7 +263,7 @@ async fn plot_page(State(st): State<Arc<AppState>>, Query(params): Query<Vec<(St
                     None => tracing::debug!("{}: colonna {} assente", z.luogo, z.colonna),
                 }
             }
-            let chart = Chart { title: format!("Temperature - {date}"), series, annotate: true };
+            let chart = Chart { title: format!("Temperature - {date}"), series, annotate: true, unit: "°C".into() };
             Ok(format!("{leds}{}", chart.to_svg(1600.0, 800.0)))
         }
     })
@@ -269,8 +271,9 @@ async fn plot_page(State(st): State<Arc<AppState>>, Query(params): Query<Vec<(St
     .map_err(std::io::Error::other)??;
 
     let mut html = format!(
-        r#"<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta http-equiv="refresh" content="60"><title>Cronotermo</title><style>body{{font-family:sans-serif;margin:8px}}a{{font-size:1.1em}}svg{{display:block;max-width:1600px}}{}</style></head><body>"#,
-        devices::CSS
+        r#"<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Cronotermo</title><style>body{{font-family:sans-serif;margin:8px}}a{{font-size:1.1em}}svg{{display:block;max-width:1600px}}{}{}</style></head><body>"#,
+        devices::CSS,
+        plot::HOVER_CSS
     );
     html.push_str(&nav_link(days + 10, watt, "Prev(10)"));
     html.push_str(&nav_link(days + 1, watt, "Prev"));
@@ -284,9 +287,20 @@ async fn plot_page(State(st): State<Arc<AppState>>, Query(params): Query<Vec<(St
         html.push_str(&nav_link(days - 10, watt, "Next(10)"));
     }
     html.push_str(&body);
-    html.push_str("</body></html>");
+    html.push_str("<script>");
+    html.push_str(plot::HOVER_JS);
+    html.push_str(RELOAD_JS);
+    html.push_str("</script></body></html>");
     Ok(Html(html).into_response())
 }
+
+/// Ricarica la pagina ogni minuto (LED e grafico aggiornati), ma non mentre si sta usando
+/// il mouse sul grafico: si aspetta che sia fermo da 15 secondi.
+const RELOAD_JS: &str = r#"
+setInterval(function () {
+  if (!window.lastPointer || Date.now() - window.lastPointer > 15000) location.reload();
+}, 60000);
+"#;
 
 fn app(state: Arc<AppState>) -> Router {
     Router::new()
