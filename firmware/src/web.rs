@@ -288,12 +288,17 @@ fn ago(t: Instant) -> String {
     if s < 120 { alloc::format!("{s} s fa") } else { alloc::format!("{} min fa", s / 60) }
 }
 
-const STYLE: &str = "body{font-family:system-ui,sans-serif;max-width:640px;margin:0 auto;padding:12px;color:#222}\
+/// Chiaro o scuro secondo il tema del sistema (`color-scheme` adatta anche campi e pulsanti).
+const STYLE: &str = ":root{color-scheme:light dark;--bg:#fff;--fg:#222;--line:#eee;--muted:#666;--label:#444;\
+--msg:#fff3cd;--msg-b:#e0c36a;--danger:#f8d7da;--danger-b:#d9a0a6}\
+@media (prefers-color-scheme:dark){:root{--bg:#18181b;--fg:#e4e4e7;--line:#333338;--muted:#9a9aa2;--label:#c4c4cc;\
+--msg:#3d3410;--msg-b:#7a6524;--danger:#45191d;--danger-b:#7d3a41}}\
+body{font-family:system-ui,sans-serif;max-width:640px;margin:0 auto;padding:12px;background:var(--bg);color:var(--fg)}\
 h1{font-size:1.4em}h2{font-size:1.1em;margin-top:1.6em}table{border-collapse:collapse;width:100%;table-layout:fixed}\
-td{padding:4px 6px;border-bottom:1px solid #eee;overflow-wrap:anywhere}td:first-child{color:#666;width:38%}\
-label{display:block;margin-top:10px;font-size:.9em;color:#444}input{width:100%;box-sizing:border-box;padding:8px;font-size:1em}\
-button{margin-top:14px;padding:10px 16px;font-size:1em}.msg{padding:10px;background:#fff3cd;border:1px solid #e0c36a}\
-.note{font-size:.85em;color:#666}.danger{background:#f8d7da;border:1px solid #d9a0a6}";
+td{padding:4px 6px;border-bottom:1px solid var(--line);overflow-wrap:anywhere}td:first-child{color:var(--muted);width:38%}\
+label{display:block;margin-top:10px;font-size:.9em;color:var(--label)}input{width:100%;box-sizing:border-box;padding:8px;font-size:1em}\
+button{margin-top:14px;padding:10px 16px;font-size:1em}.msg{padding:10px;background:var(--msg);border:1px solid var(--msg-b)}\
+.note{font-size:.85em;color:var(--muted)}.danger{background:var(--danger);border:1px solid var(--danger-b)}";
 
 /// Pagina principale. `form`: valori appena inviati (per non perderli dopo un errore).
 fn page(ctx: &Ctx<'_>, form: Option<&[(String, String)]>, message: Option<&str>) -> String {
@@ -303,7 +308,7 @@ fn page(ctx: &Ctx<'_>, form: Option<&[(String, String)]>, message: Option<&str>)
     let _ = write!(
         h,
         "<!DOCTYPE html><html lang=\"it\"><head><meta charset=\"utf-8\">\
-<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>Sensore {zona}</title>\
+<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><meta name=\"color-scheme\" content=\"light dark\"><title>Sensore {zona}</title>\
 <style>{STYLE}</style></head><body><h1>Sensore {zona}</h1>",
         zona = esc(&cfg.device_id)
     );
@@ -383,7 +388,7 @@ Torna ai parametri di fabbrica (quelli compilati da device.env).\
 fn saved_page(message: &str) -> String {
     alloc::format!(
         "<!DOCTYPE html><html lang=\"it\"><head><meta charset=\"utf-8\">\
-<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\
+<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><meta name=\"color-scheme\" content=\"light dark\">\
 <meta http-equiv=\"refresh\" content=\"10;url=/\"><style>{STYLE}</style></head><body>\
 <p class=\"msg\">{} Il sensore si riavvia: la pagina si ricarica tra 10 secondi.</p>\
 <p class=\"note\">Se hai cambiato la rete Wi-Fi, il sensore potrebbe avere un altro indirizzo IP.</p></body></html>",

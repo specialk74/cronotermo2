@@ -28,8 +28,8 @@ pub struct Chart {
     pub unit: String,
 }
 
-/// Bordo bianco attorno alle annotazioni, per leggerle sopra le linee.
-const HALO: &str = r#"stroke="white" stroke-width="3" paint-order="stroke""#;
+/// Bordo del colore dello sfondo attorno alle annotazioni, per leggerle sopra le linee.
+const HALO: &str = r#"class="halo" stroke="white" stroke-width="3" paint-order="stroke""#;
 
 const ML: f64 = 70.0; // margini
 const MR: f64 = 70.0;
@@ -43,7 +43,7 @@ impl Chart {
             s,
             r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {width} {height}" width="100%" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="13">"#
         );
-        let _ = write!(s, r#"<rect width="{width}" height="{height}" fill="white"/>"#);
+        let _ = write!(s, r#"<rect class="bg" width="{width}" height="{height}" fill="white"/>"#);
         let _ = write!(
             s,
             r#"<text x="{}" y="30" text-anchor="middle" font-size="18">{}</text>"#,
@@ -102,7 +102,7 @@ impl Chart {
             let _ = write!(grid, "M{x:.1} {MT}V{:.1}", MT + ph);
             t += Duration::minutes(15);
         }
-        let _ = write!(s, r##"<path d="{grid}" stroke="#b0b0b0" stroke-opacity="0.2" stroke-width="1"/>"##);
+        let _ = write!(s, r##"<path class="grid" d="{grid}" stroke="#b0b0b0" stroke-opacity="0.2" stroke-width="1"/>"##);
 
         // Griglia maggiore + etichette.
         let mut grid = String::new();
@@ -132,10 +132,10 @@ impl Chart {
             }
             t += Duration::hours(1);
         }
-        let _ = write!(s, r##"<path d="{grid}" stroke="#b0b0b0" stroke-width="1"/>"##);
+        let _ = write!(s, r##"<path class="grid" d="{grid}" stroke="#b0b0b0" stroke-width="1"/>"##);
         let _ = write!(
             s,
-            r##"<rect x="{ML}" y="{MT}" width="{pw}" height="{ph}" fill="none" stroke="#000" stroke-width="1"/>"##
+            r##"<rect x="{ML}" y="{MT}" width="{pw}" height="{ph}" class="frame" fill="none" stroke="#000" stroke-width="1"/>"##
         );
 
         // Serie.
@@ -187,7 +187,7 @@ impl Chart {
         let lw = 20.0 + 8.5 * self.series.iter().map(|se| se.label.chars().count()).max().unwrap_or(0) as f64 + 40.0;
         let _ = write!(
             s,
-            r##"<rect x="{}" y="{}" width="{lw}" height="{}" fill="white" fill-opacity="0.8" stroke="#ccc" rx="3"/>"##,
+            r##"<rect class="legend" x="{}" y="{}" width="{lw}" height="{}" fill="white" fill-opacity="0.8" stroke="#ccc" rx="3"/>"##,
             ML + 10.0,
             MT + 10.0,
             lh * self.series.len() as f64 + 10.0
@@ -240,9 +240,9 @@ document.querySelectorAll('svg[data-chart]').forEach(function (svg) {
     return e;
   };
   var g = el('g', { 'pointer-events': 'none', display: 'none' }, svg);
-  var line = el('line', { y1: c.mt, y2: c.mt + c.ph, stroke: '#444', 'stroke-dasharray': '4 3' }, g);
+  var line = el('line', { 'class': 'cursor', y1: c.mt, y2: c.mt + c.ph, stroke: '#444', 'stroke-dasharray': '4 3' }, g);
   var dots = c.series.map(function (s) {
-    return el('circle', { r: 5, fill: s.color, stroke: 'white', 'stroke-width': 2 }, g);
+    return el('circle', { 'class': 'dot', r: 5, fill: s.color, stroke: 'white', 'stroke-width': 2 }, g);
   });
   var tip = document.createElement('div');
   tip.className = 'tip';
@@ -310,9 +310,21 @@ document.querySelectorAll('svg[data-chart]').forEach(function (svg) {
 });
 "#;
 
+/// Colori della pagina, chiari o scuri secondo il tema del sistema. Gli attributi dell'SVG
+/// restano quelli del tema chiaro (per l'SVG da solo); qui il CSS li sostituisce.
+pub const THEME_CSS: &str = ":root{color-scheme:light dark;--bg:#fff;--fg:#111;--muted:#777;--soft:#444;\
+--card:#fafafa;--border:#ddd;--grid:#b0b0b0;--link:#1a5fb4;--shadow:#0003}\
+@media (prefers-color-scheme:dark){:root{--bg:#18181b;--fg:#e4e4e7;--muted:#9a9aa2;--soft:#c4c4cc;\
+--card:#232328;--border:#3a3a42;--grid:#5a5a62;--link:#7fb0ff;--shadow:#0009}}\
+body{background:var(--bg);color:var(--fg)}a{color:var(--link)}\
+svg .bg{fill:var(--bg)}svg .grid{stroke:var(--grid)}svg .frame{stroke:var(--fg)}\
+svg text:not([fill]){fill:var(--fg)}svg .halo{stroke:var(--bg)}\
+svg .legend{fill:var(--bg);stroke:var(--border)}svg .cursor{stroke:var(--soft)}svg .dot{stroke:var(--bg)}";
+
 /// Stile del riquadro del mouse.
-pub const HOVER_CSS: &str = ".tip{position:fixed;display:none;pointer-events:none;background:#fff;border:1px solid #bbb;\
-border-radius:6px;padding:6px 10px;font-size:14px;line-height:1.5;box-shadow:0 2px 8px #0003;white-space:nowrap;z-index:9}\
+pub const HOVER_CSS: &str = ".tip{position:fixed;display:none;pointer-events:none;background:var(--bg);\
+border:1px solid var(--border);border-radius:6px;padding:6px 10px;font-size:14px;line-height:1.5;\
+box-shadow:0 2px 8px var(--shadow);white-space:nowrap;z-index:9}\
 .tip-time{font-weight:bold;margin-bottom:2px}svg[data-chart]{touch-action:pan-y}";
 
 fn floor_hour(t: NaiveDateTime) -> NaiveDateTime {

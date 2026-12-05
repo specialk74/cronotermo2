@@ -220,17 +220,17 @@ pub fn html(list: &[DeviceStatus], now: DateTime<Local>, window: Duration, serve
 pub const CSS: &str = ".layout{display:flex;gap:14px;align-items:flex-start}\
 .charts{flex:1 1 auto;min-width:0}\
 .devices{flex:0 0 190px;display:flex;flex-direction:column;gap:10px;margin-top:8px}\
-.device{border:1px solid #ddd;border-radius:10px;padding:8px 12px;background:#fafafa}\
-.device.stale .temp,.device.stale .press{color:#999}\
+.device{border:1px solid var(--border);border-radius:10px;padding:8px 12px;background:var(--card)}\
+.device.stale .temp,.device.stale .press{color:var(--muted)}\
 .name{display:flex;align-items:center;gap:7px;font-size:1.05em;font-weight:600}\
 .led{width:13px;height:13px;border-radius:50%;display:inline-block;flex:none}\
 .led.on{background:#1fb141;box-shadow:0 0 6px #1fb141aa}\
 .led.off{background:#d9281e;box-shadow:0 0 6px #d9281eaa}\
-.ver{font-size:.75em;color:#777;font-weight:normal;margin-left:auto}\
+.ver{font-size:.75em;color:var(--muted);font-weight:normal;margin-left:auto}\
 .temp{font-size:1.9em;font-weight:600;margin-top:4px;font-variant-numeric:tabular-nums}\
-.press{color:#444;font-variant-numeric:tabular-nums}.when{font-size:.8em;color:#888;margin-top:2px}\
-.server{font-size:.9em;color:#555;text-align:right}\
-.page{display:inline-block;margin-top:5px;font-size:.85em;color:#1a5fb4;text-decoration:none}\
+.press{color:var(--soft);font-variant-numeric:tabular-nums}.when{font-size:.8em;color:var(--muted);margin-top:2px}\
+.server{font-size:.9em;color:var(--muted);text-align:right}\
+.page{display:inline-block;margin-top:5px;font-size:.85em;color:var(--link);text-decoration:none}\
 @media (max-width:760px){.layout{flex-direction:column-reverse;align-items:stretch}\
 .devices{flex-direction:row;flex-wrap:wrap;flex-basis:auto;width:100%}\
 .device{flex:1 1 140px}.temp{font-size:1.5em}.server{width:100%}}";

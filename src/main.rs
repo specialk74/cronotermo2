@@ -294,7 +294,8 @@ async fn plot_page(State(st): State<Arc<AppState>>, Query(params): Query<Vec<(St
     .map_err(std::io::Error::other)??;
 
     let mut html = format!(
-        r##"<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Cronotermo</title><link rel="manifest" href="/manifest.webmanifest"><link rel="icon" href="/icon.svg" type="image/svg+xml"><link rel="apple-touch-icon" href="/apple-touch-icon.png"><meta name="theme-color" content="#e2402b"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-title" content="Cronotermo"><style>body{{font-family:sans-serif;margin:8px}}a{{font-size:1.1em}}svg{{display:block;max-width:1600px}}{}{}</style></head><body>"##,
+        r##"<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Cronotermo</title><link rel="manifest" href="/manifest.webmanifest"><link rel="icon" href="/icon.svg" type="image/svg+xml"><link rel="apple-touch-icon" href="/apple-touch-icon.png"><meta name="theme-color" content="#e2402b"><meta name="color-scheme" content="light dark"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-title" content="Cronotermo"><style>body{{font-family:sans-serif;margin:8px}}a{{font-size:1.1em}}svg{{display:block;max-width:1600px}}{}{}{}</style></head><body>"##,
+        plot::THEME_CSS,
         devices::CSS,
         plot::HOVER_CSS
     );
