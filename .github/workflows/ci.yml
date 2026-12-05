@@ -299,7 +299,8 @@ jobs:
           UPDATE: ${{ steps.meta.outputs.update-type }}
         run: |
           echo "### $UPDATE: unione automatica" >> "$GITHUB_STEP_SUMMARY"
-          gh pr merge "$PR_URL" --merge --repo "$GITHUB_REPOSITORY"
+          # rebase: storia lineare, senza commit di merge; il branch di Dependabot viene cancellato
+          gh pr merge "$PR_URL" --rebase --delete-branch --repo "$GITHUB_REPOSITORY"
           gh workflow run ci.yml --repo "$GITHUB_REPOSITORY" --ref main
 
       - name: Aggiornamento maggiore
