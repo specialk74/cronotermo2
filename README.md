@@ -27,6 +27,23 @@ cargo clippy --all-targets -- -D warnings
 PORT=19099 DATA_DIR=/tmp/data cargo run
 ```
 
+## Accesso da fuori casa (Tailscale) e app sul telefono
+
+Sul Pi `tailscale serve` pubblica il servizio in HTTPS, solo dentro la rete Tailscale
+(la porta 443 è già dell'app della spesa):
+
+```sh
+sudo tailscale serve --bg --https=8443 http://127.0.0.1:9099   # una volta, resta attivo
+tailscale serve status                                         # per vederlo
+sudo tailscale serve --https=8443 off                          # per toglierlo
+```
+
+Indirizzo: `https://<nome-del-pi>.<tua-rete>.ts.net:8443/` (quello completo lo mostra
+`tailscale serve status` sul Pi), con il certificato di Tailscale. Dal
+telefono, con Tailscale acceso, aprilo nel browser e usa "Aggiungi a schermata Home"
+(Android: menu ⋮ → "Installa app"; iPhone: Condividi → "Aggiungi alla schermata Home"):
+si apre a tutto schermo con la sua icona (manifest e icone in `assets/`).
+
 ## Pipeline e release
 
 `.github/workflows/ci.yml`, a ogni push: clippy, test, build per il Pi
