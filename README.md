@@ -11,7 +11,7 @@ grafico del giorno su `/plot`.
 | `POST /data2` | lista di `{"token", "value"}` → accoda `<WORK_DIR>/data.csv` |
 | `POST /data3` | `{"id": zona, "<colonna>": v, ...}` → `<DATA_DIR>/<zona><AAAA><GGG>.csv` |
 | `POST /data4` | `{"id": zona, ...}` → accoda `<WORK_DIR>/<zona>.csv` |
-| `GET /plot[?days=N][&watt]` | pagina con lo stato dei dispositivi (LED verde: dati arrivati negli ultimi `ONLINE_MINUTES`, default 5; rosso altrimenti) e il grafico (SVG) del giorno, N giorni fa; passando il mouse (o il dito) sul grafico si vedono orario e valori di tutti i sensori; si ricarica da sola ogni minuto, ma non mentre si usa il grafico |
+| `GET /plot[?days=N][&watt]` | pagina con lo stato dei dispositivi (LED verde: dati arrivati negli ultimi `ONLINE_MINUTES`, default 5; rosso altrimenti), la versione del firmware di ogni sensore (chiesta a `http://<ip>/version`, con l'indirizzo da cui arriva `/data3`; "NodeMCU" per il vecchio firmware) e quella del programma sul Pi e il grafico (SVG) del giorno, N giorni fa; passando il mouse (o il dito) sul grafico si vedono orario e valori di tutti i sensori; si ricarica da sola ogni minuto, ma non mentre si usa il grafico |
 | `GET /version` | versione del programma |
 
 Configurazione con variabili d'ambiente: `PORT` (9099), `DATA_DIR` (`/home/pi/data`),

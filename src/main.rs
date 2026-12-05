@@ -24,7 +24,7 @@ use std::sync::Arc;
 
 use axum::Router;
 use axum::body::Bytes;
-use axum::extract::{Query, State};
+use axum::extract::{ConnectInfo, Query, State};
 use axum::http::StatusCode;
 use axum::response::{Html, IntoResponse, Json, Response};
 use axum::routing::{get, post};
@@ -48,6 +48,10 @@ pub struct AppState {
     model: LinearModel,
     /// Serializza le scritture sui CSV (Flask girava con `threaded=True` senza protezioni).
     file_lock: Mutex<()>,
+    /// Indirizzo e firmware dei sensori, per la pagina `/plot`.
+    sensors: devices::Registry,
+    /// Per chiedere `/version` ai sensori.
+    http: reqwest::Client,
 }
 
 impl AppState {
@@ -169,11 +173,16 @@ async fn data2(State(st): State<Arc<AppState>>, body: Bytes) -> AppResult {
     ok()
 }
 
-async fn data3(State(st): State<Arc<AppState>>, body: Bytes) -> AppResult {
+async fn data3(
+    State(st): State<Arc<AppState>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    body: Bytes,
+) -> AppResult {
     let req = parse_json(&body)?;
     let obj = req.as_object().ok_or_else(|| bad("atteso un oggetto JSON"))?;
     let id = safe_name(obj.get("id").unwrap_or(&Value::Null), "id")?;
     st.write_day_row(&id, obj).await?;
+    st.sensors.seen(&id, peer.ip()).await;
     ok()
 }
 
@@ -220,16 +229,18 @@ async fn plot_page(State(st): State<Arc<AppState>>, Query(params): Query<Vec<(St
     let day = Local::now() - Duration::days(days);
     let date = day.format("%Y/%m/%d");
 
+    let names = st.config.devices();
+    let firmware = st.sensors.firmware(&st.http, &names).await;
     let st2 = st.clone();
     let body = tokio::task::spawn_blocking(move || -> std::io::Result<String> {
         let data_dir = &st2.config.data_dir;
         // stato dei dispositivi: sempre quello di adesso, anche guardando un giorno passato
         let now = Local::now();
-        let leds = devices::html(
-            &devices::status(data_dir, &st2.config.devices(), now),
-            now,
-            Duration::minutes(st2.config.online_minutes),
-        );
+        let mut list = devices::status(data_dir, &names, now);
+        for d in &mut list {
+            d.firmware = firmware.get(&d.name).cloned();
+        }
+        let leds = devices::html(&list, now, Duration::minutes(st2.config.online_minutes), VERSION);
         let read = |luogo: &str| -> std::io::Result<Option<storage::DayFile>> {
             let path = storage::day_file_path(data_dir, luogo, &day);
             let f = storage::read_day_file(&path)?;
@@ -342,7 +353,19 @@ async fn main() -> std::io::Result<()> {
 
     let addr = SocketAddr::from(([0, 0, 0, 0], config.port));
     let weather = config.weather.clone();
-    let state = Arc::new(AppState { config, model, file_lock: Mutex::new(()) });
+    // porta HTTP dei sensori: 80; SENSOR_PORT solo per le prove con un sensore finto
+    let sensor_port = std::env::var("SENSOR_PORT").ok().and_then(|p| p.parse().ok()).unwrap_or(80);
+    let http = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(2))
+        .build()
+        .map_err(std::io::Error::other)?;
+    let state = Arc::new(AppState {
+        config,
+        model,
+        file_lock: Mutex::new(()),
+        sensors: devices::Registry::new(sensor_port),
+        http,
+    });
 
     if let Some(w) = weather {
         tokio::spawn(weather::run(state.clone(), w));
@@ -350,7 +373,8 @@ async fn main() -> std::io::Result<()> {
 
     let listener = tokio::net::TcpListener::bind(addr).await?;
     tracing::info!("cronotermo {VERSION} in ascolto su http://{addr}");
-    axum::serve(listener, app(state))
+    // l'indirizzo di chi invia serve a /data3 (per chiedere la versione ai sensori)
+    axum::serve(listener, app(state).into_make_service_with_connect_info::<SocketAddr>())
         .with_graceful_shutdown(async {
             let _ = tokio::signal::ctrl_c().await;
         })
