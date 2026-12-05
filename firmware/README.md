@@ -25,6 +25,16 @@ All'avvio un firmware compilato con un `device.env` salva quella configurazione 
 solo sui sensori a ogni release che cambia `firmware/` (vedi il README principale). Un nuovo
 sensore va quindi flashato una volta via USB con il suo `device.env`.
 
+## Correzione della temperatura
+
+`TEMP_OFFSET` (in `device.env` o dalla pagina dei parametri) è sommato a ogni temperatura,
+per esempio `-2.0` se il sensore segna 2 °C più di un termometro di riferimento. Spesso è il
+calore dell'ESP32 (Wi-Fi sempre acceso) che arriva al BME280: tenerlo lontano dalla scheda,
+con qualche cm di cavo, riduce l'errore. L'umidità relativa viene ricalcolata alla
+temperatura corretta (formula di Magnus), perché un sensore più caldo la sottostima: per
+esempio 22 °C e 50 % con correzione -2,0 diventano 20 °C e 56,5 %. La pagina web e il Pi
+ricevono già i valori corretti.
+
 ## Collegamenti
 
 | | BME280 SDA | BME280 SCL | LED di stato |
@@ -67,7 +77,8 @@ Apri `http://<ip-del-sensore>/` (per Cantina `http://192.168.1.85/`):
 
 - **Stato:** firmware e slot, rete Wi-Fi e IP, sensore, ultima misura, esito dell'ultimo invio
   al Pi, da quanto è acceso.
-- **Parametri modificabili:** zona, server, nomi delle colonne, intervallo, due reti Wi-Fi.
+- **Parametri modificabili:** zona, server, nomi delle colonne, intervallo, correzione della
+  temperatura, due reti Wi-Fi.
   Le password lasciate vuote restano invariate. Per salvare serve il token (`OTA_TOKEN` di
   `device.env`); il sensore controlla i valori, li salva in flash (partizione `nvs`) e si
   riavvia.

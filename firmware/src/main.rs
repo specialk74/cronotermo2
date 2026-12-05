@@ -104,7 +104,8 @@ async fn main(spawner: Spawner) -> ! {
         .with_sda(sda)
         .with_scl(scl);
     // se manca o smette di rispondere viene cercato di nuovo (src/sensor.rs)
-    let mut sensor = sensor::Sensor::new(i2c);
+    // la correzione della temperatura (TEMP_OFFSET) vale anche per la pagina web
+    let mut sensor = sensor::Sensor::new(i2c, cfg.temp_offset());
 
     // Wi-Fi e rete
     let station = Interface::station();

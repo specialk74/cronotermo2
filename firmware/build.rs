@@ -16,6 +16,7 @@ const KEYS: &[(&str, Option<&str>)] = &[
     ("KEY_PRESSURE", Some("")),
     ("KEY_HUMIDITY", Some("")),
     ("INTERVAL_SECS", Some("60")),
+    ("TEMP_OFFSET", Some("0")),
     ("WIFI_SSID", None),
     ("WIFI_PASSWORD", Some("")),
     ("WIFI_SSID2", Some("")),

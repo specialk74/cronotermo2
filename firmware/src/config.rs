@@ -46,6 +46,9 @@ pub struct Config {
     pub key_pressure: String,
     pub key_humidity: String,
     pub interval_secs: u32,
+    /// Correzione della temperatura in decimi di °C (es. -20 = -2,0 °C): compensa il calore
+    /// della scheda o la tolleranza del sensore. In decimi per poter confrontare le config.
+    pub temp_offset_tenths: i16,
     pub wifi_ssid: String,
     pub wifi_password: String,
     pub wifi_ssid2: String,
@@ -55,13 +58,14 @@ pub struct Config {
 }
 
 /// Nome nel formato salvato (uguale a device.env), etichetta della pagina, è una password.
-pub const FIELDS: [(&str, &str, bool); 10] = [
+pub const FIELDS: [(&str, &str, bool); 11] = [
     ("DEVICE_ID", "Zona (nome del file sul Pi)", false),
     ("SERVER", "Server (IP:porta)", false),
     ("KEY_TEMP", "Colonna temperatura", false),
     ("KEY_PRESSURE", "Colonna pressione", false),
     ("KEY_HUMIDITY", "Colonna umidità", false),
     ("INTERVAL_SECS", "Intervallo di misura (s)", false),
+    ("TEMP_OFFSET", "Correzione temperatura (°C, es. -2.0)", false),
     ("WIFI_SSID", "Rete Wi-Fi", false),
     ("WIFI_PASSWORD", "Password Wi-Fi", true),
     ("WIFI_SSID2", "Rete Wi-Fi di riserva", false),
@@ -78,6 +82,7 @@ impl Config {
             key_pressure: env!("CFG_KEY_PRESSURE").into(),
             key_humidity: env!("CFG_KEY_HUMIDITY").into(),
             interval_secs: env!("CFG_INTERVAL_SECS").parse().unwrap_or(60),
+            temp_offset_tenths: parse_offset(env!("CFG_TEMP_OFFSET")).unwrap_or(0),
             wifi_ssid: env!("CFG_WIFI_SSID").into(),
             wifi_password: env!("CFG_WIFI_PASSWORD").into(),
             wifi_ssid2: env!("CFG_WIFI_SSID2").into(),
@@ -99,6 +104,7 @@ impl Config {
             "KEY_PRESSURE" => self.key_pressure.clone(),
             "KEY_HUMIDITY" => self.key_humidity.clone(),
             "INTERVAL_SECS" => self.interval_secs.to_string(),
+            "TEMP_OFFSET" => format_offset(self.temp_offset_tenths),
             "WIFI_SSID" => self.wifi_ssid.clone(),
             "WIFI_PASSWORD" => self.wifi_password.clone(),
             "WIFI_SSID2" => self.wifi_ssid2.clone(),
@@ -147,6 +153,10 @@ impl Config {
                     .filter(|v| (5..=3600).contains(v))
                     .ok_or("Intervallo: da 5 a 3600 secondi")?;
             }
+            "TEMP_OFFSET" => {
+                self.temp_offset_tenths =
+                    parse_offset(value).ok_or("Correzione temperatura: da -10 a 10 °C, es. -2.0")?;
+            }
             "WIFI_SSID" | "WIFI_SSID2" => {
                 if value.len() > 32 {
                     return Err("Rete Wi-Fi: al massimo 32 caratteri".into());
@@ -179,6 +189,11 @@ impl Config {
             _ => return Err(alloc::format!("campo sconosciuto {key}")),
         }
         Ok(())
+    }
+
+    /// Correzione della temperatura in °C.
+    pub fn temp_offset(&self) -> f32 {
+        self.temp_offset_tenths as f32 / 10.0
     }
 
     pub fn server_addr(&self) -> Option<(core::net::Ipv4Addr, u16)> {
@@ -234,6 +249,24 @@ impl Config {
 fn parse_server(s: &str) -> Option<(core::net::Ipv4Addr, u16)> {
     let (ip, port) = s.split_once(':')?;
     Some((ip.parse().ok()?, port.parse().ok().filter(|p| *p > 0)?))
+}
+
+/// "-2", "-2.0", "-2,0", "+1.5", "" → decimi di °C, entro ±10 °C.
+fn parse_offset(s: &str) -> Option<i16> {
+    let s = s.trim();
+    if s.is_empty() {
+        return Some(0);
+    }
+    let v: f32 = s.replace(',', ".").parse().ok()?;
+    let tenths = v * 10.0;
+    let rounded = (if tenths < 0.0 { tenths - 0.5 } else { tenths + 0.5 }) as i16;
+    (v.is_finite() && (-100..=100).contains(&rounded)).then_some(rounded)
+}
+
+fn format_offset(tenths: i16) -> String {
+    let sign = if tenths < 0 { "-" } else { "" };
+    let a = tenths.unsigned_abs();
+    alloc::format!("{sign}{}.{}", a / 10, a % 10)
 }
 
 fn checksum(text: &[u8]) -> [u8; 8] {

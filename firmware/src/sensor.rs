@@ -26,11 +26,13 @@ enum State<I> {
 pub struct Sensor<I> {
     state: State<I>,
     errors: u8,
+    /// correzione della temperatura, °C
+    offset: f32,
 }
 
 impl<I: I2c> Sensor<I> {
-    pub fn new(i2c: I) -> Self {
-        let mut s = Sensor { state: State::Absent(i2c), errors: 0 };
+    pub fn new(i2c: I, offset: f32) -> Self {
+        let mut s = Sensor { state: State::Absent(i2c), errors: 0, offset };
         if !s.probe() {
             warn!("nessun BME280/BMP280 su I2C: lo cerco a ogni ciclo, intanto controllo solo il collegamento");
             lost();
@@ -38,7 +40,7 @@ impl<I: I2c> Sensor<I> {
         s
     }
 
-    /// Una misura valida, oppure `None` (sensore assente o lettura fallita).
+    /// Una misura valida e già corretta, oppure `None` (sensore assente o lettura fallita).
     pub fn read(&mut self) -> Option<Measurement> {
         if let State::Absent(_) = self.state
             && !self.probe()
@@ -48,6 +50,7 @@ impl<I: I2c> Sensor<I> {
         let State::Present(dev) = &mut self.state else { return None };
         match dev.measure(|ms| Delay.delay_ms(ms)) {
             Ok(m) => {
+                let m = m.corrected(self.offset);
                 if self.errors > 0 {
                     info!("sensore: lettura di nuovo valida dopo {} errori", self.errors);
                 }

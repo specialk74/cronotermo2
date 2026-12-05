@@ -25,6 +25,34 @@ pub struct Measurement {
     pub humidity: Option<f32>,
 }
 
+impl Measurement {
+    /// Somma `offset` °C alla temperatura e ricalcola l'umidità relativa a quella temperatura:
+    /// la quantità di vapore resta la stessa, cambia la pressione di saturazione (Magnus).
+    /// Un sensore scaldato dalla scheda segna più caldo e, per lo stesso motivo, più secco.
+    pub fn corrected(self, offset: f32) -> Self {
+        if offset == 0.0 {
+            return self;
+        }
+        let measured = self.temperature as f64;
+        let real = measured + offset as f64;
+        let magnus = |t: f64| 17.62 * t / (243.12 + t);
+        let humidity = self
+            .humidity
+            .map(|h| (h as f64 * exp_small(magnus(measured) - magnus(real))).clamp(0.0, 100.0) as f32);
+        Measurement { temperature: real as f32, humidity, ..self }
+    }
+}
+
+/// e^x per |x| piccolo (qui al massimo ~0,7): serie di Taylor, senza libm.
+fn exp_small(x: f64) -> f64 {
+    let (mut sum, mut term) = (1.0, 1.0);
+    for n in 1..20 {
+        term *= x / n as f64;
+        sum += term;
+    }
+    sum
+}
+
 #[derive(Default)]
 struct Calib {
     t1: f64,
