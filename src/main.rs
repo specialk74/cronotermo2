@@ -10,6 +10,8 @@
 //!   hanno mandato dati negli ultimi `ONLINE_MINUTES`, rosso altrimenti) e il grafico del giorno;
 //!   orario e valori sotto il mouse; si ricarica da sola ogni minuto
 //! - `GET  /version` → versione del programma (usata da `tools/install-release.sh`)
+//! - `GET  /` → `/plot`; `/manifest.webmanifest` e le icone per installarla come app sul
+//!   telefono (Aggiungi a schermata Home)
 
 mod config;
 mod devices;
@@ -25,8 +27,8 @@ use std::sync::Arc;
 use axum::Router;
 use axum::body::Bytes;
 use axum::extract::{ConnectInfo, Query, State};
-use axum::http::StatusCode;
-use axum::response::{Html, IntoResponse, Json, Response};
+use axum::http::{StatusCode, header};
+use axum::response::{Html, IntoResponse, Json, Redirect, Response};
 use axum::routing::{get, post};
 use chrono::{Duration, Local};
 use serde_json::{Map, Value, json};
@@ -229,18 +231,19 @@ async fn plot_page(State(st): State<Arc<AppState>>, Query(params): Query<Vec<(St
     let day = Local::now() - Duration::days(days);
     let date = day.format("%Y/%m/%d");
 
-    let names = st.config.devices();
+    let zones = st.config.devices();
+    let names: Vec<String> = zones.iter().map(|z| z.luogo.clone()).collect();
     let firmware = st.sensors.firmware(&st.http, &names).await;
     let st2 = st.clone();
     let body = tokio::task::spawn_blocking(move || -> std::io::Result<String> {
         let data_dir = &st2.config.data_dir;
         // stato dei dispositivi: sempre quello di adesso, anche guardando un giorno passato
         let now = Local::now();
-        let mut list = devices::status(data_dir, &names, now);
+        let mut list = devices::status(data_dir, &zones, now);
         for d in &mut list {
             d.firmware = firmware.get(&d.name).cloned();
         }
-        let leds = devices::html(&list, now, Duration::minutes(st2.config.online_minutes), VERSION);
+        let side = devices::html(&list, now, Duration::minutes(st2.config.online_minutes), VERSION);
         let read = |luogo: &str| -> std::io::Result<Option<storage::DayFile>> {
             let path = storage::day_file_path(data_dir, luogo, &day);
             let f = storage::read_day_file(&path)?;
@@ -265,7 +268,7 @@ async fn plot_page(State(st): State<Arc<AppState>>, Query(params): Query<Vec<(St
                 annotate: false,
                 unit: "W".into(),
             };
-            Ok(format!("{leds}{}{}", top.to_svg(1600.0, 800.0), bottom.to_svg(1600.0, 800.0)))
+            Ok(layout(&format!("{}{}", top.to_svg(1600.0, 800.0), bottom.to_svg(1600.0, 800.0)), &side))
         } else {
             let mut series = Vec::new();
             for z in &st2.config.zone {
@@ -275,14 +278,14 @@ async fn plot_page(State(st): State<Arc<AppState>>, Query(params): Query<Vec<(St
                 }
             }
             let chart = Chart { title: format!("Temperature - {date}"), series, annotate: true, unit: "°C".into() };
-            Ok(format!("{leds}{}", chart.to_svg(1600.0, 800.0)))
+            Ok(layout(&chart.to_svg(1600.0, 800.0), &side))
         }
     })
     .await
     .map_err(std::io::Error::other)??;
 
     let mut html = format!(
-        r#"<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Cronotermo</title><style>body{{font-family:sans-serif;margin:8px}}a{{font-size:1.1em}}svg{{display:block;max-width:1600px}}{}{}</style></head><body>"#,
+        r##"<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Cronotermo</title><link rel="manifest" href="/manifest.webmanifest"><link rel="icon" href="/icon.svg" type="image/svg+xml"><link rel="apple-touch-icon" href="/apple-touch-icon.png"><meta name="theme-color" content="#e2402b"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-title" content="Cronotermo"><style>body{{font-family:sans-serif;margin:8px}}a{{font-size:1.1em}}svg{{display:block;max-width:1600px}}{}{}</style></head><body>"##,
         devices::CSS,
         plot::HOVER_CSS
     );
@@ -305,6 +308,11 @@ async fn plot_page(State(st): State<Arc<AppState>>, Query(params): Query<Vec<(St
     Ok(Html(html).into_response())
 }
 
+/// Grafici a sinistra, schede dei sensori a destra.
+fn layout(charts: &str, side: &str) -> String {
+    format!(r#"<div class="layout"><div class="charts">{charts}</div>{side}</div>"#)
+}
+
 /// Ricarica la pagina ogni minuto (LED e grafico aggiornati), ma non mentre si sta usando
 /// il mouse sul grafico: si aspetta che sia fermo da 15 secondi.
 const RELOAD_JS: &str = r#"
@@ -313,8 +321,42 @@ setInterval(function () {
 }, 60000);
 "#;
 
+/// Manifest per installare la pagina come app sul telefono.
+const MANIFEST: &str = r##"{
+  "name": "Cronotermo",
+  "short_name": "Cronotermo",
+  "description": "Temperature di casa e stato dei sensori",
+  "lang": "it",
+  "start_url": "/plot",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#ffffff",
+  "theme_color": "#e2402b",
+  "icons": [
+    {"src": "/icon-192.png", "sizes": "192x192", "type": "image/png"},
+    {"src": "/icon-512.png", "sizes": "512x512", "type": "image/png"},
+    {"src": "/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable"},
+    {"src": "/icon.svg", "sizes": "any", "type": "image/svg+xml"}
+  ]
+}
+"##;
+
+/// File statici dentro il binario: (tipo, contenuto).
+fn asset(kind: &'static str, body: &'static [u8]) -> Response {
+    ([(header::CONTENT_TYPE, kind), (header::CACHE_CONTROL, "public, max-age=86400")], body).into_response()
+}
+
 fn app(state: Arc<AppState>) -> Router {
     Router::new()
+        .route("/", get(|| async { Redirect::temporary("/plot") }))
+        .route("/manifest.webmanifest", get(|| async { asset("application/manifest+json", MANIFEST.as_bytes()) }))
+        .route("/icon.svg", get(|| async { asset("image/svg+xml", include_bytes!("../assets/icon.svg")) }))
+        .route("/icon-192.png", get(|| async { asset("image/png", include_bytes!("../assets/icon-192.png")) }))
+        .route("/icon-512.png", get(|| async { asset("image/png", include_bytes!("../assets/icon-512.png")) }))
+        .route(
+            "/apple-touch-icon.png",
+            get(|| async { asset("image/png", include_bytes!("../assets/apple-touch-icon.png")) }),
+        )
         .route("/predict", post(predict))
         .route("/data", post(data))
         .route("/data2", post(data2))

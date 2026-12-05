@@ -14,6 +14,9 @@ use std::time::Instant;
 use chrono::{DateTime, Duration, Local};
 use tokio::sync::Mutex;
 
+use chrono::NaiveDateTime;
+
+use crate::config::Zona;
 use crate::plot::esc;
 use crate::storage;
 
@@ -23,6 +26,14 @@ pub struct DeviceStatus {
     pub last: Option<DateTime<Local>>,
     /// versione del firmware, se nota
     pub firmware: Option<Firmware>,
+    /// ultima lettura valida (temperatura, pressione)
+    pub reading: Option<Reading>,
+}
+
+pub struct Reading {
+    pub at: NaiveDateTime,
+    pub temperature: f64,
+    pub pressure: Option<f64>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -124,25 +135,35 @@ impl DeviceStatus {
     }
 }
 
-pub fn status(data_dir: &Path, names: &[String], now: DateTime<Local>) -> Vec<DeviceStatus> {
-    names
+pub fn status(data_dir: &Path, zones: &[Zona], now: DateTime<Local>) -> Vec<DeviceStatus> {
+    zones
         .iter()
-        .map(|name| {
-            let last = [now, now - Duration::days(1)]
+        .map(|z| {
+            let days = [now, now - Duration::days(1)];
+            let last = days
                 .iter()
-                .filter_map(|day| std::fs::metadata(storage::day_file_path(data_dir, name, day)).ok())
+                .filter_map(|day| std::fs::metadata(storage::day_file_path(data_dir, &z.luogo, day)).ok())
                 .filter_map(|m| m.modified().ok())
                 .map(DateTime::<Local>::from)
                 .max();
-            DeviceStatus { name: name.clone(), last, firmware: None }
+            // ultima lettura valida: nel file di oggi, altrimenti in quello di ieri
+            let reading = days.iter().find_map(|day| {
+                let file = storage::read_day_file(&storage::day_file_path(data_dir, &z.luogo, day)).ok()??;
+                let last_valid = |col: &str| file.series(col)?.into_iter().rev().find_map(|(t, v)| v.map(|v| (t, v)));
+                let (t, temperature) = last_valid(&z.colonna)?;
+                let pressure = z.pressione.as_deref().and_then(last_valid).map(|(_, p)| p);
+                Some(Reading { at: t, temperature, pressure })
+            });
+            DeviceStatus { name: z.luogo.clone(), last, firmware: None, reading }
         })
         .collect()
 }
 
-/// Riga di LED con il nome e la versione del firmware accanto; il tooltip dice a quando
-/// risale l'ultimo dato. In fondo la versione del programma sul Raspberry Pi.
+/// Colonna accanto al grafico: una scheda per sensore (LED, nome, versione del firmware,
+/// temperatura e pressione attuali), poi la versione del programma sul Raspberry Pi.
+/// Il tooltip della scheda dice a quando risale l'ultimo dato.
 pub fn html(list: &[DeviceStatus], now: DateTime<Local>, window: Duration, server_version: &str) -> String {
-    let mut h = String::from(r#"<div class="devices">"#);
+    let mut h = String::from(r#"<aside class="devices">"#);
     for d in list {
         let online = d.online(now, window);
         let title = match d.last {
@@ -156,24 +177,50 @@ pub fn html(list: &[DeviceStatus], now: DateTime<Local>, window: Duration, serve
             Some(Firmware::Old) => r#"<span class="ver">NodeMCU</span>"#.to_string(),
             None => String::new(),
         };
+        let values = match &d.reading {
+            Some(r) => {
+                let pressure = r.pressure.map(|p| format!("{p:.1} hPa")).unwrap_or_else(|| "– hPa".into());
+                let when = if r.at.date() == now.date_naive() {
+                    format!("alle {}", r.at.format("%H:%M"))
+                } else {
+                    format!("il {}", r.at.format("%d/%m alle %H:%M"))
+                };
+                format!(
+                    r#"<div class="temp">{:.1} °C</div><div class="press">{pressure}</div><div class="when">{when}</div>"#,
+                    r.temperature
+                )
+            }
+            None => r#"<div class="temp none">– °C</div><div class="press">– hPa</div>"#.to_string(),
+        };
         h.push_str(&format!(
-            r#"<span class="device" title="{} ({title})"><span class="led {class}"></span>{}{version}</span>"#,
-            state,
+            r#"<div class="device{}" title="{state} ({title})"><div class="name"><span class="led {class}"></span>{}{version}</div>{values}</div>"#,
+            if online { "" } else { " stale" },
             esc(&d.name)
         ));
     }
-    h.push_str(&format!(r#"<span class="device server">Raspberry Pi<span class="ver">{}</span></span>"#, esc(server_version)));
-    h.push_str("</div>");
+    h.push_str(&format!(r#"<div class="server">Raspberry Pi <span class="ver">{}</span></div>"#, esc(server_version)));
+    h.push_str("</aside>");
     h
 }
 
-/// Stile dei LED, da mettere nello `<style>` della pagina.
-pub const CSS: &str = ".devices{display:flex;flex-wrap:wrap;gap:6px 22px;margin:10px 0 4px}\
-.device{display:inline-flex;align-items:center;gap:7px;font-size:1.1em}\
-.led{width:14px;height:14px;border-radius:50%;display:inline-block;flex:none}\
+/// Stile della pagina: grafico a sinistra e schede dei sensori a destra; su uno schermo
+/// stretto (telefono) le schede vanno sopra il grafico, in riga.
+pub const CSS: &str = ".layout{display:flex;gap:14px;align-items:flex-start}\
+.charts{flex:1 1 auto;min-width:0}\
+.devices{flex:0 0 190px;display:flex;flex-direction:column;gap:10px;margin-top:8px}\
+.device{border:1px solid #ddd;border-radius:10px;padding:8px 12px;background:#fafafa}\
+.device.stale .temp,.device.stale .press{color:#999}\
+.name{display:flex;align-items:center;gap:7px;font-size:1.05em;font-weight:600}\
+.led{width:13px;height:13px;border-radius:50%;display:inline-block;flex:none}\
 .led.on{background:#1fb141;box-shadow:0 0 6px #1fb141aa}\
 .led.off{background:#d9281e;box-shadow:0 0 6px #d9281eaa}\
-.ver{font-size:.75em;color:#777;margin-left:2px}.server{margin-left:auto;color:#555}";
+.ver{font-size:.75em;color:#777;font-weight:normal;margin-left:auto}\
+.temp{font-size:1.9em;font-weight:600;margin-top:4px;font-variant-numeric:tabular-nums}\
+.press{color:#444;font-variant-numeric:tabular-nums}.when{font-size:.8em;color:#888;margin-top:2px}\
+.server{font-size:.9em;color:#555;text-align:right}\
+@media (max-width:760px){.layout{flex-direction:column-reverse;align-items:stretch}\
+.devices{flex-direction:row;flex-wrap:wrap;flex-basis:auto;width:100%}\
+.device{flex:1 1 140px}.temp{font-size:1.5em}.server{width:100%}}";
 
 #[cfg(test)]
 mod tests {
@@ -184,9 +231,16 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("cronotermo-devices-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let now = Local::now();
-        std::fs::write(storage::day_file_path(&dir, "Cantina", &now), "x").unwrap();
-        let names = vec!["Cantina".to_string(), "Palestra".to_string()];
-        let mut list = status(&dir, &names, now);
+        // l'ultima riga ha valori mancanti: conta l'ultima lettura valida
+        let day = now.format("%Y/%m/%d");
+        std::fs::write(
+            storage::day_file_path(&dir, "Cantina", &now),
+            format!("1,11618,27651,Data\n45.0,21.53,1006.24,{day} 09:00\n45.1,nan,nan,{day} 09:01\n"),
+        )
+        .unwrap();
+        let zona = |l: &str, c: &str, p: &str| Zona { luogo: l.into(), colonna: c.into(), pressione: Some(p.into()) };
+        let zones = vec![zona("Cantina", "11618", "27651"), zona("Palestra", "2", "3")];
+        let mut list = status(&dir, &zones, now);
         list[0].firmware = Some(Firmware::Version("0.1.9".into()));
         list[1].firmware = Some(Firmware::Old);
         let window = Duration::minutes(5);
@@ -196,8 +250,10 @@ mod tests {
         assert!(!list[0].online(now + Duration::minutes(10), window));
         let h = html(&list, now, window, "0.1.12");
         assert!(h.contains(r#"<span class="led on"></span>Cantina<span class="ver">0.1.9</span>"#));
+        assert!(h.contains(r#"<div class="temp">21.5 °C</div><div class="press">1006.2 hPa</div><div class="when">alle 09:00</div>"#));
         assert!(h.contains(r#"<span class="led off"></span>Palestra<span class="ver">NodeMCU</span>"#));
-        assert!(h.contains(r#"Raspberry Pi<span class="ver">0.1.12</span>"#));
+        assert!(h.contains(r#"<div class="temp none">– °C</div>"#));
+        assert!(h.contains(r#"Raspberry Pi <span class="ver">0.1.12</span>"#));
         assert!(h.contains("nessun dato da ieri"));
         std::fs::remove_dir_all(&dir).unwrap();
     }

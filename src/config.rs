@@ -1,10 +1,12 @@
 use std::path::PathBuf;
 
-/// Zona da disegnare nel grafico: file `<luogo><AAAA><GGG>.csv`, colonna da plottare.
+/// Zona da disegnare nel grafico: file `<luogo><AAAA><GGG>.csv`, colonna da plottare
+/// (temperatura) e, per i sensori, quella della pressione (mostrata accanto al grafico).
 #[derive(Clone, Debug)]
 pub struct Zona {
     pub luogo: String,
     pub colonna: String,
+    pub pressione: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -51,9 +53,9 @@ impl Config {
             .map(PathBuf::from)
             .unwrap_or_else(|| PathBuf::from("/home/pi/Cronotermo/openweathermap_apikey.txt"));
 
-        let mut zone: Vec<Zona> = [("Salone", "18363"), ("Palestra", "2"), ("Cantina", "11618")]
+        let mut zone: Vec<Zona> = [("Salone", "18363", "24975"), ("Palestra", "2", "3"), ("Cantina", "11618", "27651")]
             .into_iter()
-            .map(|(l, c)| Zona { luogo: l.into(), colonna: c.into() })
+            .map(|(l, c, p)| Zona { luogo: l.into(), colonna: c.into(), pressione: Some(p.into()) })
             .collect();
 
         let weather = match std::fs::read_to_string(&apikey_file) {
@@ -65,7 +67,7 @@ impl Config {
                     tracing::warn!("{}: API key o città mancanti, meteo disabilitato", apikey_file.display());
                     None
                 } else {
-                    zone.push(Zona { luogo: city.clone(), colonna: "1".into() });
+                    zone.push(Zona { luogo: city.clone(), colonna: "1".into(), pressione: None });
                     Some(Weather { api_key, city })
                 }
             }
@@ -85,8 +87,8 @@ impl Config {
     }
 
     /// Le zone con un dispositivo (tutte tranne il meteo).
-    pub fn devices(&self) -> Vec<String> {
+    pub fn devices(&self) -> Vec<Zona> {
         let city = self.weather.as_ref().map(|w| w.city.as_str());
-        self.zone.iter().map(|z| z.luogo.clone()).filter(|l| Some(l.as_str()) != city).collect()
+        self.zone.iter().filter(|z| Some(z.luogo.as_str()) != city).cloned().collect()
     }
 }
