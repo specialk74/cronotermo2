@@ -6,10 +6,12 @@
 //! - `POST /data2`   lista di `{"token", "value"}` → accoda `data.csv`
 //! - `POST /data3`   `{"id": zona, "<col>": v, ..}` → file giornaliero `<zona><AAAA><GGG>.csv`
 //! - `POST /data4`   `{"id": zona, ..}` → accoda `<zona>.csv`
-//! - `GET  /plot[?days=N][&watt]` → pagina HTML con il grafico del giorno
+//! - `GET  /plot[?days=N][&watt]` → pagina HTML con lo stato dei dispositivi (LED verde se
+//!   hanno mandato dati negli ultimi `ONLINE_MINUTES`, rosso altrimenti) e il grafico del giorno
 //! - `GET  /version` → versione del programma (usata da `tools/install-release.sh`)
 
 mod config;
+mod devices;
 mod plot;
 mod predict;
 mod storage;
@@ -220,6 +222,13 @@ async fn plot_page(State(st): State<Arc<AppState>>, Query(params): Query<Vec<(St
     let st2 = st.clone();
     let body = tokio::task::spawn_blocking(move || -> std::io::Result<String> {
         let data_dir = &st2.config.data_dir;
+        // stato dei dispositivi: sempre quello di adesso, anche guardando un giorno passato
+        let now = Local::now();
+        let leds = devices::html(
+            &devices::status(data_dir, &st2.config.devices(), now),
+            now,
+            Duration::minutes(st2.config.online_minutes),
+        );
         let read = |luogo: &str| -> std::io::Result<Option<storage::DayFile>> {
             let path = storage::day_file_path(data_dir, luogo, &day);
             let f = storage::read_day_file(&path)?;
@@ -242,7 +251,7 @@ async fn plot_page(State(st): State<Arc<AppState>>, Query(params): Query<Vec<(St
                 series: vec![Series { label: "Watt".into(), points: w }],
                 annotate: false,
             };
-            Ok(format!("{}{}", top.to_svg(1600.0, 800.0), bottom.to_svg(1600.0, 800.0)))
+            Ok(format!("{leds}{}{}", top.to_svg(1600.0, 800.0), bottom.to_svg(1600.0, 800.0)))
         } else {
             let mut series = Vec::new();
             for z in &st2.config.zone {
@@ -252,14 +261,15 @@ async fn plot_page(State(st): State<Arc<AppState>>, Query(params): Query<Vec<(St
                 }
             }
             let chart = Chart { title: format!("Temperature - {date}"), series, annotate: true };
-            Ok(chart.to_svg(1600.0, 800.0))
+            Ok(format!("{leds}{}", chart.to_svg(1600.0, 800.0)))
         }
     })
     .await
     .map_err(std::io::Error::other)??;
 
-    let mut html = String::from(
-        r#"<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Cronotermo</title><style>body{font-family:sans-serif;margin:8px}a{font-size:1.1em}svg{display:block;max-width:1600px}</style></head><body>"#,
+    let mut html = format!(
+        r#"<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Cronotermo</title><style>body{{font-family:sans-serif;margin:8px}}a{{font-size:1.1em}}svg{{display:block;max-width:1600px}}{}</style></head><body>"#,
+        devices::CSS
     );
     html.push_str(&nav_link(days + 10, watt, "Prev(10)"));
     html.push_str(&nav_link(days + 1, watt, "Prev"));

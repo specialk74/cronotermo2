@@ -11,7 +11,7 @@ grafico del giorno su `/plot`.
 | `POST /data2` | lista di `{"token", "value"}` → accoda `<WORK_DIR>/data.csv` |
 | `POST /data3` | `{"id": zona, "<colonna>": v, ...}` → `<DATA_DIR>/<zona><AAAA><GGG>.csv` |
 | `POST /data4` | `{"id": zona, ...}` → accoda `<WORK_DIR>/<zona>.csv` |
-| `GET /plot[?days=N][&watt]` | pagina con il grafico (SVG) del giorno, N giorni fa |
+| `GET /plot[?days=N][&watt]` | pagina con lo stato dei dispositivi (LED verde: dati arrivati negli ultimi `ONLINE_MINUTES`, default 5; rosso altrimenti) e il grafico (SVG) del giorno, N giorni fa |
 | `GET /version` | versione del programma |
 
 Configurazione con variabili d'ambiente: `PORT` (9099), `DATA_DIR` (`/home/pi/data`),

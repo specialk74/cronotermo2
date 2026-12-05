@@ -23,6 +23,9 @@ pub struct Config {
     pub work_dir: PathBuf,
     pub zone: Vec<Zona>,
     pub weather: Option<Weather>,
+    /// Un dispositivo è "connesso" se ha mandato dati negli ultimi N minuti
+    /// (`ONLINE_MINUTES`, default 5).
+    pub online_minutes: i64,
 }
 
 impl Config {
@@ -30,6 +33,7 @@ impl Config {
     /// - `PORT` (9099)
     /// - `DATA_DIR` (`/home/pi/data`)
     /// - `WORK_DIR` (cartella corrente)
+    /// - `ONLINE_MINUTES` (5): oltre, il LED del dispositivo nella pagina diventa rosso
     /// - `APIKEY_FILE` (`/home/pi/Cronotermo/openweathermap_apikey.txt`):
     ///   prima riga = API key OpenWeatherMap, seconda riga = città.
     pub fn from_env() -> Self {
@@ -71,6 +75,18 @@ impl Config {
             }
         };
 
-        Config { port, data_dir, work_dir, zone, weather }
+        let online_minutes = std::env::var("ONLINE_MINUTES")
+            .ok()
+            .and_then(|m| m.parse().ok())
+            .filter(|m| *m > 0)
+            .unwrap_or(5);
+
+        Config { port, data_dir, work_dir, zone, weather, online_minutes }
+    }
+
+    /// Le zone con un dispositivo (tutte tranne il meteo).
+    pub fn devices(&self) -> Vec<String> {
+        let city = self.weather.as_ref().map(|w| w.city.as_str());
+        self.zone.iter().map(|z| z.luogo.clone()).filter(|l| Some(l.as_str()) != city).collect()
     }
 }
