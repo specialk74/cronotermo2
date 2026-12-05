@@ -4,6 +4,8 @@
 //! casa non si vede. Nelle pagine HTML i link assoluti (`href="/…"`, `action="/…"`,
 //! `url=/…`) vengono riscritti sotto `/sensore/<zona>/`, quindi funzionano anche i moduli.
 //! L'aggiornamento del firmware (`/ota`) non passa di qui: il corpo è limitato a 16 KiB.
+//! In cima alla pagina viene aggiunta una barra per tornare a `/plot`: nell'app installata
+//! sul telefono (a tutto schermo) non c'è il tasto "indietro" del browser.
 
 use std::sync::Arc;
 
@@ -86,7 +88,8 @@ async fn forward(
     };
     let html = kind.as_ref().and_then(|k| k.to_str().ok()).is_some_and(|k| k.starts_with("text/html"));
     let body = if html {
-        rewrite(&String::from_utf8_lossy(&bytes), &format!("/sensore/{zona}/")).into_bytes()
+        let page = rewrite(&String::from_utf8_lossy(&bytes), &format!("/sensore/{zona}/"));
+        with_back_bar(&page, &zona).into_bytes()
     } else {
         bytes.to_vec()
     };
@@ -113,9 +116,34 @@ fn rewrite(html: &str, prefix: &str) -> String {
     out.replace(";url=/", &format!(";url={prefix}"))
 }
 
+/// Barra in cima alla pagina con il link alla pagina principale. Stile in linea: la pagina
+/// del sensore ha il suo CSS, che non deve cambiarla.
+fn with_back_bar(html: &str, zona: &str) -> String {
+    let bar = format!(
+        r#"<div style="position:sticky;top:0;z-index:99;display:flex;align-items:center;gap:10px;margin:0 0 8px;padding:10px 12px;background:#e2402b;color:#fff;font:16px system-ui,sans-serif"><a href="/plot" style="color:#fff;text-decoration:none;font-weight:600">&lsaquo; Cronotermo</a><span style="opacity:.85">{}</span></div>"#,
+        crate::plot::esc(zona)
+    );
+    // subito dopo <body ...>, altrimenti all'inizio
+    let lower = html.to_ascii_lowercase();
+    match lower.find("<body").and_then(|i| lower[i..].find('>').map(|j| i + j + 1)) {
+        Some(at) => format!("{}{bar}{}", &html[..at], &html[at..]),
+        None => format!("{bar}{html}"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::rewrite;
+    use super::{rewrite, with_back_bar};
+
+    #[test]
+    fn back_bar_after_body() {
+        let p = with_back_bar(r#"<html><head></head><BODY class="x"><h1>S</h1></body></html>"#, "Cantina");
+        assert!(p.starts_with(r#"<html><head></head><BODY class="x"><div style="#));
+        assert!(p.contains(r#"<a href="/plot""#));
+        assert!(p.contains("Cantina</span></div><h1>S</h1>"));
+        // senza <body>: in testa
+        assert!(with_back_bar("<h1>S</h1>", "Salone").starts_with("<div style="));
+    }
 
     #[test]
     fn rewrites_absolute_links_only() {
