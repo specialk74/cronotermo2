@@ -28,6 +28,8 @@ pub struct DeviceStatus {
     pub firmware: Option<Firmware>,
     /// ultima lettura valida (temperatura, pressione)
     pub reading: Option<Reading>,
+    /// la pagina del sensore è raggiungibile attraverso il Pi (indirizzo noto)
+    pub page: bool,
 }
 
 pub struct Reading {
@@ -63,6 +65,11 @@ pub struct Registry {
 impl Registry {
     pub fn new(port: u16) -> Self {
         Registry { entries: Mutex::default(), port }
+    }
+
+    /// Indirizzo HTTP del sensore della zona, se ha già mandato un dato.
+    pub async fn address(&self, id: &str) -> Option<SocketAddr> {
+        self.entries.lock().await.get(id).map(|e| SocketAddr::new(e.ip, self.port))
     }
 
     /// Un dato della zona `id` è arrivato da `ip`.
@@ -154,7 +161,7 @@ pub fn status(data_dir: &Path, zones: &[Zona], now: DateTime<Local>) -> Vec<Devi
                 let pressure = z.pressione.as_deref().and_then(last_valid).map(|(_, p)| p);
                 Some(Reading { at: t, temperature, pressure })
             });
-            DeviceStatus { name: z.luogo.clone(), last, firmware: None, reading }
+            DeviceStatus { name: z.luogo.clone(), last, firmware: None, reading, page: false }
         })
         .collect()
 }
@@ -192,8 +199,13 @@ pub fn html(list: &[DeviceStatus], now: DateTime<Local>, window: Duration, serve
             }
             None => r#"<div class="temp none">– °C</div><div class="press">– hPa</div>"#.to_string(),
         };
+        let link = if d.page {
+            format!(r#"<a class="page" href="/sensore/{0}/">pagina del sensore ›</a>"#, esc(&d.name))
+        } else {
+            String::new()
+        };
         h.push_str(&format!(
-            r#"<div class="device{}" title="{state} ({title})"><div class="name"><span class="led {class}"></span>{}{version}</div>{values}</div>"#,
+            r#"<div class="device{}" title="{state} ({title})"><div class="name"><span class="led {class}"></span>{}{version}</div>{values}{link}</div>"#,
             if online { "" } else { " stale" },
             esc(&d.name)
         ));
@@ -218,6 +230,7 @@ pub const CSS: &str = ".layout{display:flex;gap:14px;align-items:flex-start}\
 .temp{font-size:1.9em;font-weight:600;margin-top:4px;font-variant-numeric:tabular-nums}\
 .press{color:#444;font-variant-numeric:tabular-nums}.when{font-size:.8em;color:#888;margin-top:2px}\
 .server{font-size:.9em;color:#555;text-align:right}\
+.page{display:inline-block;margin-top:5px;font-size:.85em;color:#1a5fb4;text-decoration:none}\
 @media (max-width:760px){.layout{flex-direction:column-reverse;align-items:stretch}\
 .devices{flex-direction:row;flex-wrap:wrap;flex-basis:auto;width:100%}\
 .device{flex:1 1 140px}.temp{font-size:1.5em}.server{width:100%}}";
@@ -242,6 +255,7 @@ mod tests {
         let zones = vec![zona("Cantina", "11618", "27651"), zona("Palestra", "2", "3")];
         let mut list = status(&dir, &zones, now);
         list[0].firmware = Some(Firmware::Version("0.1.9".into()));
+        list[0].page = true;
         list[1].firmware = Some(Firmware::Old);
         let window = Duration::minutes(5);
         assert!(list[0].online(now, window));
@@ -251,6 +265,8 @@ mod tests {
         let h = html(&list, now, window, "0.1.12");
         assert!(h.contains(r#"<span class="led on"></span>Cantina<span class="ver">0.1.9</span>"#));
         assert!(h.contains(r#"<div class="temp">21.5 °C</div><div class="press">1006.2 hPa</div><div class="when">alle 09:00</div>"#));
+        assert!(h.contains(r#"<a class="page" href="/sensore/Cantina/">pagina del sensore ›</a>"#));
+        assert_eq!(h.matches("pagina del sensore").count(), 1);
         assert!(h.contains(r#"<span class="led off"></span>Palestra<span class="ver">NodeMCU</span>"#));
         assert!(h.contains(r#"<div class="temp none">– °C</div>"#));
         assert!(h.contains(r#"Raspberry Pi <span class="ver">0.1.12</span>"#));

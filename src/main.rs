@@ -10,6 +10,7 @@
 //!   hanno mandato dati negli ultimi `ONLINE_MINUTES`, rosso altrimenti) e il grafico del giorno;
 //!   orario e valori sotto il mouse; si ricarica da sola ogni minuto
 //! - `GET  /version` → versione del programma (usata da `tools/install-release.sh`)
+//! - `GET|POST /sensore/<zona>/...` → pagina web del sensore, attraverso il Pi (src/proxy.rs)
 //! - `GET  /` → `/plot`; `/manifest.webmanifest` e le icone per installarla come app sul
 //!   telefono (Aggiungi a schermata Home)
 
@@ -17,6 +18,7 @@ mod config;
 mod devices;
 mod plot;
 mod predict;
+mod proxy;
 mod storage;
 mod weather;
 
@@ -29,7 +31,7 @@ use axum::body::Bytes;
 use axum::extract::{ConnectInfo, Query, State};
 use axum::http::{StatusCode, header};
 use axum::response::{Html, IntoResponse, Json, Redirect, Response};
-use axum::routing::{get, post};
+use axum::routing::{any, get, post};
 use chrono::{Duration, Local};
 use serde_json::{Map, Value, json};
 use tokio::sync::Mutex;
@@ -234,6 +236,12 @@ async fn plot_page(State(st): State<Arc<AppState>>, Query(params): Query<Vec<(St
     let zones = st.config.devices();
     let names: Vec<String> = zones.iter().map(|z| z.luogo.clone()).collect();
     let firmware = st.sensors.firmware(&st.http, &names).await;
+    let mut addresses = Vec::new();
+    for n in &names {
+        if st.sensors.address(n).await.is_some() {
+            addresses.push(n.clone());
+        }
+    }
     let st2 = st.clone();
     let body = tokio::task::spawn_blocking(move || -> std::io::Result<String> {
         let data_dir = &st2.config.data_dir;
@@ -242,6 +250,7 @@ async fn plot_page(State(st): State<Arc<AppState>>, Query(params): Query<Vec<(St
         let mut list = devices::status(data_dir, &zones, now);
         for d in &mut list {
             d.firmware = firmware.get(&d.name).cloned();
+            d.page = addresses.contains(&d.name);
         }
         let side = devices::html(&list, now, Duration::minutes(st2.config.online_minutes), VERSION);
         let read = |luogo: &str| -> std::io::Result<Option<storage::DayFile>> {
@@ -363,6 +372,9 @@ fn app(state: Arc<AppState>) -> Router {
         .route("/data3", post(data3))
         .route("/data4", post(data4))
         .route("/plot", get(plot_page))
+        .route("/sensore/{zona}", get(proxy::root))
+        .route("/sensore/{zona}/", any(proxy::index))
+        .route("/sensore/{zona}/{*rest}", any(proxy::path))
         .route("/version", get(|| async { VERSION }))
         .with_state(state)
 }
