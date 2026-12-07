@@ -317,10 +317,20 @@ internet fuori casa.
   la batteria al litio della scheda), dal 13,8 V con batteria tampone.
 - **Antenna** fuori da scatole metalliche, nel punto con il segnale migliore (verificato
   prima con il telefono).
-- **SIM:** fisica, di un operatore normale, con SMS e voce verso numeri di telefono (le SIM
-  "IoT" spesso non mandano SMS a numeri normali e non fanno chiamate). In Italia una SIM
-  inutilizzata per 12 mesi viene disattivata: il comunicatore manda un **SMS di prova
-  periodico** (es. settimanale), che verifica anche che il canale funzioni.
+- **SIM:** fisica, ricaricabile **a consumo senza canone**, di un operatore normale con SMS
+  e voce verso numeri di telefono (le SIM "IoT" spesso non mandano SMS a numeri normali e non
+  fanno chiamate; le eSIM non si caricano su questi moduli). PIN disattivato, così il modem
+  riparte da solo dopo un blackout.
+- **Niente traffico dati:** il firmware non apre mai connessioni dati (a consumo costano
+  caro); se l'operatore lo permette, blocco dei dati sulla SIM.
+- **Prova periodica:** chiamata senza risposta (gratuita con le tariffe senza scatto alla
+  risposta) per verificare la registrazione in rete; SMS di prova una volta al mese.
+- **Credito:** letto con il codice USSD dell'operatore; avviso al Pi sotto una soglia e
+  promemoria della ricarica annuale (le ricaricabili senza ricariche per circa un anno
+  possono essere disattivate).
+- **Chiamate su 4G:** richiedono il VoLTE, che alcuni operatori abilitano solo sui telefoni
+  certificati. Modulo con ripiego sul 2G finché il 2G esiste, e prova di SMS e chiamate con
+  la SIM scelta prima di contarci. Gli SMS sono il canale principale, la chiamata un rinforzo.
 - **Disturbo del segnale:** anche il cellulare si può disturbare. Il comunicatore segnala
   sul bus la perdita del segnale; con l'impianto inserito la sirena locale suona comunque.
   Tre canali indipendenti: internet, cellulare, sirena.
