@@ -67,22 +67,42 @@ Scelta al posto di un UPS classico a 230 V per centrale, rete e antifurto:
   modo ordinato.
 - Un UPS classico resta utile per il resto della casa (PC, NAS), separato da questo.
 
-## 3. Scheda del nodo
+## 3. Scheda base del nodo
 
 Prima un prototipo con moduli commerciali (§10), poi un PCB custom: nessuna scheda in
 commercio ha insieme CAN, ingressi bilanciati, tamper, alimentazione a 12 V con protezioni e
 relè.
 
+**Una sola scheda base per tutti i nodi**, montata in modo diverso a seconda dell'uso
+(§3.11), più una **piccola schedina del modem** solo per il comunicatore (§3.12). Un unico
+progetto da mantenere, un solo ordine di PCB, una scheda di scorta che va bene ovunque, un
+solo firmware.
+
+```
+ Nodo di stanza                         Comunicatore (nel quadro)
+ ┌──────────────────────────┐           ┌──────────────────────────┐
+ │ SCHEDA BASE              │           │ SCHEDA BASE (identica)   │
+ │ ESP32, CAN, alimentaz.,  │           │ ESP32, CAN, alimentaz.,  │
+ │ 4 ingressi, tamper,      │           │ 4 ingressi ← rete assente│
+ │ 2 relè, temperatura      │           │   e batteria bassa       │
+ │                          │           │ (relè e temperatura      │
+ │ [connettore espansione]  │           │  si possono non montare) │
+ └───────────┬──────────────┘           │ [connettore espansione]  │
+             │                          └───────────┬──────────────┘
+      radar LD2410C                       schedina modem LTE + antenna
+```
+
 ### 3.1 Schema a blocchi
 
 ```
  Bus (12 V + CAN) ─┬─ protezioni ─ buck 5 V ─┬─ LDO 3,3 V ─ ESP32-WROOM-32E ── Wi-Fi (aggiornamenti)
-                   │                         └─ radar LD2410C (5 V)
+                   │                         └─ connettore di espansione (5 V)
+                   ├─ connettore di espansione (12 V)
                    ├─ +12 V AUX (fusibile) ──── alimentazione dei rilevatori
                    └─ CANH/CANL ─ TVS ─ transceiver ─ ESP32 (TWAI)
 
  ESP32 ── I²C ──── cavetto 20–30 cm ── TMP117 (fuori dalla scatola)
-       ── UART ─── radar di presenza LD2410C
+       ── UART ─── connettore di espansione: radar LD2410C o schedina del modem
        ── 2 MOSFET ─ relè 1 (caldaia) / relè 2 (sirena)
        ── 4 ADC ─── ingressi a doppio bilanciamento
        ── ADC ───── tensione del bus
@@ -98,13 +118,13 @@ L'antenna sta sul bordo della scheda, senza rame sotto, in una scatola di plasti
 |---|---|---|
 | CAN TX / RX | 26 / 27 | controller TWAI interno |
 | I²C SDA / SCL | 21 / 22 | come il firmware attuale |
-| Radar UART RX / TX | 16 / 17 | |
-| Radar OUT | 25 | facoltativo |
+| Espansione: UART RX / TX | 16 / 17 | radar o modem (§3.10) |
+| Espansione: controllo 1 | 25 | uscita del radar o accensione del modem |
 | Relè 1 (caldaia) | 18 | spento all'avvio |
 | Relè 2 (sirena) | 19 | spento all'avvio |
 | Ingressi 1–4 | 36, 39, 34, 35 | ADC1 (l'ADC2 non funziona con il Wi-Fi attivo) |
 | Tensione del bus | 32 | ADC1, partitore 120 kΩ / 10 kΩ |
-| Riserva | 33 | ADC1 |
+| Espansione: controllo 2 | 33 | ADC1; stato del modem, libero con il radar |
 | Tamper | 13 | pull-up |
 | LED di stato | 2 | come il firmware attuale |
 | BOOT / RESET | 0 / EN | pulsanti |
@@ -197,6 +217,52 @@ invece di quattro, la scheda non cambia.
 - Microinterruttore sul coperchio della scatola del nodo, su GPIO 13.
 - USB-C con CH340C per la prima programmazione e il monitor seriale; poi aggiornamenti via
   Wi-Fi come oggi.
+
+### 3.10 Connettore di espansione
+
+Un connettore a 8 poli (tipo e passo da decidere, §11) per il modulo che cambia da nodo a
+nodo:
+
+| Polo | Segnale |
+|---|---|
+| 1 | +12 V (dopo le protezioni, con fusibile) |
+| 2 | +5 V |
+| 3 | +3,3 V |
+| 4 | GND |
+| 5 | UART TX dell'ESP32 (GPIO 17) |
+| 6 | UART RX dell'ESP32 (GPIO 16) |
+| 7 | controllo 1 (GPIO 25) |
+| 8 | controllo 2 (GPIO 33) |
+
+- **Nodo di stanza:** radar LD2410C (5 V, UART, uscita di presenza sul controllo 1).
+- **Comunicatore:** schedina del modem (12 V, UART, accensione sul controllo 1, stato sul
+  controllo 2).
+
+### 3.11 Varianti di montaggio
+
+In KiCad i componenti che non servono sono segnati come "non montare" nella variante; la
+lista per l'assemblaggio cambia da sola.
+
+| Blocco | Nodo di stanza | Comunicatore |
+|---|---|---|
+| ESP32, alimentazione, CAN, tamper | sì | sì |
+| 4 ingressi bilanciati | sì (rilevatori) | sì ("rete assente", "batteria bassa", 2 liberi) |
+| 2 relè | sì (caldaia, sirena) | facoltativi |
+| Connettore temperatura | sì | facoltativo |
+| Connettore di espansione | radar | schedina del modem |
+
+### 3.12 Schedina del modem
+
+Usata solo nel comunicatore (§6.1). Sta su una schedina separata perché il modem è grande e
+costoso, vuole un'alimentazione robusta e un'antenna, e ne serve uno solo: sulla scheda base
+ingrandirebbe tutti i nodi.
+
+- Modulo **LTE Cat-1** con ripiego sul 2G (es. SIMCom A7670E), slot per nano-SIM.
+- Convertitore 12 V → ~4 V 2–3 A per i picchi di trasmissione, con condensatori di riserva
+  vicino al modulo.
+- Adattamento dei livelli della UART se il modulo non lavora a 3,3 V.
+- Accensione del modem (PWRKEY) comandata dal controllo 1, stato letto dal controllo 2.
+- Connettore per l'antenna esterna (SMA o u.FL), da portare fuori da contenitori metallici.
 
 ## 4. Cablaggio
 
@@ -300,7 +366,8 @@ comandi più delicati (disinserimento, sirena).
 Serve quando manca la corrente e il router si spegne, o quando qualcuno taglia la linea
 internet fuori casa.
 
-- **Nodo dedicato sul bus CAN**, nel quadro accanto al Pi: ESP32 + modem **LTE Cat-1**
+- **Nodo dedicato sul bus CAN**, nel quadro accanto al Pi: la stessa scheda base dei nodi
+  con la **schedina del modem** (§3.12) sul connettore di espansione. Modem **LTE Cat-1**
   (es. SIMCom A7670E, Quectel EC25/EG25) con SMS, chiamate vocali e dati. **Niente moduli
   solo 2G** (es. SIM800L): le reti 2G e 3G vengono spente (in Italia il 3G lo è già).
 - **Perché sul bus e non sul Pi:** sul CAN ogni nodo vede tutti i messaggi, quindi il
@@ -313,8 +380,8 @@ internet fuori casa.
 - **Chiamata vocale** ai numeri impostati per gli allarmi: più difficile da ignorare di una
   notifica.
 - **Ingressi:** le uscite "rete assente" e "batteria bassa" dell'alimentatore (§2.1).
-- **Alimentazione:** il modem ha picchi di 2 A; convertitore dedicato 12 V → ~4 V 2–3 A (o
-  la batteria al litio della scheda), dal 13,8 V con batteria tampone.
+- **Alimentazione:** il modem ha picchi di 2 A; il convertitore 12 V → ~4 V 2–3 A sta sulla
+  schedina del modem, alimentata dal 13,8 V con batteria tampone.
 - **Antenna** fuori da scatole metalliche, nel punto con il segnale migliore (verificato
   prima con il telefono).
 - **SIM:** fisica, ricaricabile **a consumo senza canone**, di un operatore normale con SMS
@@ -342,6 +409,10 @@ internet fuori casa.
   sensore, accanto a `DEVICE_ID` e `TEMP_OFFSET`. Niente DIP switch: occuperebbe pin che non
   ci sono.
 - Un nodo senza `NODE_ID` **non trasmette** sul bus.
+- **Firmware unico** per tutti i nodi, come il firmware generico di oggi. All'avvio la
+  scheda riconosce cosa c'è sul connettore di espansione: se un modem risponde ai comandi AT
+  è un comunicatore, se arrivano i dati del radar è un nodo di stanza. Il parametro `RUOLO`
+  nella pagina dei parametri può forzarlo (`auto`, `stanza`, `comunicatore`).
 - **Duplicati:** se il Pi vede due MAC diversi con lo stesso `NODE_ID` segnala "ID
   duplicato" (intercetta anche un nodo estraneo).
 - Sul Pi la tabella delle zone collega `NODE_ID`, nome della zona e colonne del CSV.
@@ -386,8 +457,10 @@ Moduli per scrivere e provare il firmware prima del PCB, collegati con i pin di 
 - modulo buck 12 V → 5 V
 - resistenze da 2,2 kΩ e 4,7 kΩ per provare gli ingressi bilanciati
 - per il Pi: HAT CAN MCP2515
-- comunicatore: scheda con ESP32 e modem LTE Cat-1 (es. LilyGO T-A7670E) + modulo
-  SN65HVD230, SIM fisica
+- comunicatore: un secondo ESP32-DevKitC con modulo SN65HVD230, un modulo A7670E con i pin
+  della UART al posto della schedina del modem, un convertitore 12 V → 4 V 3 A, SIM fisica.
+  In alternativa una scheda con ESP32 e modem già montati (es. LilyGO T-A7670E), ma è meno
+  vicina alla scheda definitiva
 - alimentatore da antifurto 13,8 V con batteria e uscite di segnalazione, convertitore
   12 → 5 V 3 A per il Pi
 
@@ -395,7 +468,9 @@ Moduli per scrivere e provare il firmware prima del PCB, collegati con i pin di 
 
 - Topologia della rete (§5).
 - Formati, intervalli e dettagli del protocollo (§6).
-- Scatola del nodo e posizione di radar e sensore di temperatura.
+- Scatola del nodo e posizione di radar e sensore di temperatura; dimensioni della scheda
+  base adatte sia a una scatola da parete sia a un contenitore DIN nel quadro.
+- Tipo e passo del connettore di espansione (§3.10).
 - Comportamento della caldaia senza Pi: termostato locale o spegnimento (§8).
 - Tensione di alimentazione di router, switch e ONT (12 V diretti o convertitore, §2.1).
 - Elenco degli eventi che generano SMS e chiamata, e numeri da avvisare (§6.1).
