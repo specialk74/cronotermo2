@@ -74,8 +74,9 @@ In `~/cronotermo-rs` sul Pi:
   del binario. Poi salva in `backup/` il binario e l'unit attuali, installa quelli nuovi
   (`/etc/systemd/system/cronotermo.service`) e riavvia il servizio. Infine verifica servizio
   attivo, `/plot`, `/version` e `/predict`.
-- Se la verifica fallisce rimette il binario e l'unit di prima. Al primo passaggio è il vecchio
-  `app2.py`, la cui unit è in `/lib/systemd/system`. Poi si segna la versione in
+- Se la verifica fallisce rimette il binario e l'unit di prima. La vecchia unit di `app2.py` in
+  `/lib/systemd/system` è stata tolta il 07/12/2026 (copia in
+  `backup/cronotermo.service-lib-python-prima-20261207-171054`). Poi si segna la versione in
   `.release-fallita` per non ritentarla ogni 5 minuti e avvisa su Telegram, se configurato.
 - `install-release.sh --release 0.1.3` installa quella versione, anche più vecchia, per tornare
   indietro a mano.

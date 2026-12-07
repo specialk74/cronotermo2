@@ -153,8 +153,8 @@ if ! verify "$VERSION"; then
     if [[ -n $old_unit ]]; then
         install_unit "$old_unit"
     else
-        # prima non c'era un'unit qui (quella del vecchio app2.py è in /lib/systemd/system):
-        # togliendo la nuova torna in funzione quella
+        # prima non c'era un'unit qui: si toglie la nuova (la vecchia unit di app2.py in
+        # /lib/systemd/system è stata rimossa dal Pi il 07/12/2026, copia in backup/)
         $SUDO rm -f "$UNIT" && $SUDO systemctl daemon-reload
     fi
     restart
