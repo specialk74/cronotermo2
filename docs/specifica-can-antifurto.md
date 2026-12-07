@@ -1,0 +1,313 @@
+# Specifica: sensori su bus CAN e antifurto
+
+Stato: **bozza**. Raccoglie le decisioni prese finora per portare i sensori dal Wi-Fi a un
+bus CAN cablato e aggiungere un antifurto. Ogni decisione ha il suo motivo, così si capisce
+anche più avanti perché non si è scelta un'alternativa. Le parti ancora da decidere sono
+nell'ultima sezione.
+
+## 1. Obiettivi e vincoli
+
+- **Sensori cablati:** le misure e gli eventi dell'antifurto viaggiano su un bus CAN, non
+  sul Wi-Fi. Un antifurto senza fili si può disturbare apposta con un jammer, un bus
+  cablato no.
+- **Wi-Fi solo per gli aggiornamenti** del firmware (OTA, come oggi) e per la pagina dei
+  parametri del sensore. Se il Wi-Fi è disturbato, al massimo salta un aggiornamento.
+- **Un unico tipo di scheda** per tutti i nodi: temperatura, presenza, ingressi
+  dell'antifurto, due relè.
+- **Tutto sotto UPS:** Raspberry Pi, rete e alimentatore del bus.
+- **La logica non dipende da Home Assistant** (vedi §2).
+- I CSV delle zone restano quelli di oggi: grafici e storico non cambiano.
+
+## 2. Architettura
+
+```
+                    UPS
+                     │
+   ┌─────────────────┼──────────────────────┐
+   │                 │                      │
+ router/switch   Raspberry Pi          alimentatore 13,8 V
+                 + HAT CAN (MCP2515)    con batteria tampone
+                     │                      │
+                     └──── bus CAN + 12 V ──┴──── nodo 1, nodo 2, … nodo N
+```
+
+- **Centrale: Raspberry Pi con il software di questo repository.** Basta il Pi 3: il
+  server usa pochi MB di RAM. Se un giorno va sostituito, un Pi 4 o Pi 5 da 1 GB (nel 2026
+  le versioni con più RAM sono rincarate per il costo delle memorie; le schede di altre
+  marche con connettore compatibile costano di più e hanno driver meno sicuri).
+- **Memoria affidabile obbligatoria:** avvio da SSD su USB invece della scheda SD, log in
+  RAM, backup periodico dei CSV (vedi §9).
+- **Home Assistant (Green) non fa da centrale:** non ha GPIO né connettore per gli HAT, il
+  software custom ci girerebbe solo come add-on, e gli aggiornamenti mensili di Home
+  Assistant non devono poter toccare antifurto e caldaia. Se servirà, il Pi pubblicherà gli
+  stati via MQTT (con MQTT discovery) e Home Assistant sarà solo un'interfaccia in più.
+
+## 3. Scheda del nodo
+
+Prima un prototipo con moduli commerciali (§10), poi un PCB custom: nessuna scheda in
+commercio ha insieme CAN, ingressi bilanciati, tamper, alimentazione a 12 V con protezioni e
+relè.
+
+### 3.1 Schema a blocchi
+
+```
+ Bus (12 V + CAN) ─┬─ protezioni ─ buck 5 V ─┬─ LDO 3,3 V ─ ESP32-WROOM-32E ── Wi-Fi (aggiornamenti)
+                   │                         └─ radar LD2410C (5 V)
+                   ├─ +12 V AUX (fusibile) ──── alimentazione dei rilevatori
+                   └─ CANH/CANL ─ TVS ─ transceiver ─ ESP32 (TWAI)
+
+ ESP32 ── I²C ──── cavetto 20–30 cm ── TMP117 (fuori dalla scatola)
+       ── UART ─── radar di presenza LD2410C
+       ── 2 MOSFET ─ relè 1 (caldaia) / relè 2 (sirena)
+       ── 4 ADC ─── ingressi a doppio bilanciamento
+       ── ADC ───── tensione del bus
+       ── GPIO ──── tamper della scatola
+```
+
+### 3.2 Microcontrollore
+
+**ESP32-WROOM-32E** (o ESP32-S3), non l'ESP32-C3: servono più pin e più canali ADC.
+L'antenna sta sul bordo della scheda, senza rame sotto, in una scatola di plastica.
+
+| Funzione | GPIO | Nota |
+|---|---|---|
+| CAN TX / RX | 26 / 27 | controller TWAI interno |
+| I²C SDA / SCL | 21 / 22 | come il firmware attuale |
+| Radar UART RX / TX | 16 / 17 | |
+| Radar OUT | 25 | facoltativo |
+| Relè 1 (caldaia) | 18 | spento all'avvio |
+| Relè 2 (sirena) | 19 | spento all'avvio |
+| Ingressi 1–4 | 36, 39, 34, 35 | ADC1 (l'ADC2 non funziona con il Wi-Fi attivo) |
+| Tensione del bus | 32 | ADC1, partitore 120 kΩ / 10 kΩ |
+| Riserva | 33 | ADC1 |
+| Tamper | 13 | pull-up |
+| LED di stato | 2 | come il firmware attuale |
+| BOOT / RESET | 0 / EN | pulsanti |
+
+Evitati i pin letti all'accensione (0, 2, 5, 12, 15) per i relè e gli ingressi, e quelli
+della flash (6–11).
+
+### 3.3 Alimentazione
+
+- Ingresso 12 V nominali (13,8 V con la batteria), accettato da 9 a 36 V.
+- Fusibile ripristinabile, protezione dall'inversione di polarità (MOSFET P), TVS SMBJ33A.
+- Buck 5 V 1 A, poi LDO 3,3 V 600 mA a bassa caduta (i picchi del Wi-Fi).
+- Morsetto **+12 V AUX** con fusibile da 500 mA per i rilevatori dell'antifurto.
+- Lettura della tensione del bus: avviso quando la batteria si scarica.
+- **Sulla scheda niente 230 V.**
+
+12 V invece di 24 V perché rilevatori, sirene e alimentatori con batteria tampone degli
+antifurto sono tutti a 12 V, e con un cavo per nodo la caduta di tensione è piccola.
+
+### 3.4 CAN
+
+- Transceiver **SN65HVD230** (SOIC-8, 3,3 V). Per una topologia a stella (§5) lo stesso
+  footprint accetta un transceiver CAN SIC (TCAN1462, TJA1462), che vuole 5 V e 3,3 V sul
+  pin 5: il PCB prevede i ponticelli per tutti e due.
+- Protezione del bus: NUP2105L o PESD2CAN.
+- Terminazione "split" (2 × 60 Ω + 4,7 nF verso massa) inseribile con un jumper.
+- Morsetti di ingresso e uscita per CANH, CANL, GND (e schermo, non collegato al nodo).
+
+### 3.5 Temperatura
+
+- **TMP117** (±0,1 °C) su una schedina separata, collegata con un cavetto a 4 fili
+  (JST-SH / Qwiic), **fuori dalla scatola** o in un vano con feritoie.
+- Motivo: il BME280 montato vicino all'ESP32 di Cantina segnava circa 2 °C in più di un
+  termometro di riferimento; il calore della scheda falsa la misura. La correzione
+  `TEMP_OFFSET` del firmware resta per la taratura fine.
+- Serve solo la temperatura. Se un giorno servirà anche l'umidità, sullo stesso connettore
+  va un SHT41.
+
+### 3.6 Presenza
+
+- Radar mmWave **HLK-LD2410C**: rileva anche chi sta fermo (seduto, a letto), a differenza
+  del PIR. Serve al termostato per sapere se la stanza è occupata.
+- Distanza massima e sensibilità si regolano per zona via UART, per non vedere oltre la
+  stanza.
+- Non è un rilevatore dell'antifurto: per quello §3.8.
+
+### 3.7 Relè
+
+- Due relè di segnale, bobina a 12 V comandata dal bus tramite MOSFET con diodo di
+  protezione; contatti C/NA/NC su morsetti, 2–5 A a 30 V in continua.
+- **Relè 1: caldaia.** La caldaia ha un ingresso termostato (TA) a contatto pulito. Si usa
+  il contatto **NA**: se il nodo si spegne o si blocca, la caldaia si spegne. Verificare che
+  la caldaia abbia la sua protezione antigelo.
+- **Relè 2: sirena.** Sirena autoalimentata (con la sua batteria), che suona anche se i fili
+  vengono tagliati. Molte si comandano togliendo il positivo: per questo ci sono C, NA e NC.
+
+### 3.8 Ingressi dell'antifurto
+
+- 4 ingressi a **doppio bilanciamento**, letti con l'ADC.
+- Rilevatori: commerciali, **a 360° da soffitto**, a 12 V (dal morsetto AUX del nodo), con
+  contatto di allarme e contatto tamper.
+- Sulla scheda: pull-up da 4,7 kΩ a 3,3 V, 1 kΩ in serie, 100 nF verso massa, diodo di
+  protezione verso 3,3 V.
+- Nel rilevatore: tamper in serie alla linea, 2,2 kΩ di fine linea in serie, 2,2 kΩ in
+  parallelo al contatto di allarme.
+
+```
+nodo IN ──[tamper NC]──[2,2 kΩ fine linea]──┬──[contatto allarme NC]──┬── nodo GND
+                                             └──────[2,2 kΩ]───────────┘
+```
+
+| Stato | Tensione all'ADC | Significato |
+|---|---|---|
+| Cortocircuito | 0 V | sabotaggio |
+| Riposo | ~1,05 V | tutto a posto |
+| Allarme | ~1,6 V | contatto aperto |
+| Linea aperta | 3,3 V | filo tagliato o tamper aperto: sabotaggio |
+
+Motivo del doppio bilanciamento: un rilevatore al centro della stanza vede l'intruso prima
+che lo raggiunga, ma la linea si può manomettere quando l'impianto è disinserito (di
+giorno, da chi entra in casa) o in un punto lontano dal rilevatore, e anche un guasto
+(filo schiacciato, morsetto ossidato) senza bilanciamento passa inosservato. Il nodo
+controlla le linee 24 ore su 24. Costa due resistenze per ingresso.
+
+Un ingresso può anche essere usato con un contatto semplice: il firmware legge due stati
+invece di quattro, la scheda non cambia.
+
+### 3.9 Tamper e programmazione
+
+- Microinterruttore sul coperchio della scatola del nodo, su GPIO 13.
+- USB-C con CH340C per la prima programmazione e il monitor seriale; poi aggiornamenti via
+  Wi-Fi come oggi.
+
+## 4. Cablaggio
+
+- **Cavo a 4 coppie, schermato, per posa promiscua.** Le canaline sono condivise con i cavi
+  a 230 V: la norma impiantistica (CEI 64-8) ammette circuiti a tensioni diverse nella
+  stessa canalina solo se ogni cavo è isolato per la tensione più alta presente (almeno
+  300/500 V, scritto nella scheda tecnica). Un Cat5e/Cat6 normale in genere non lo è. Vale
+  allo stesso modo per il PoE. L'installazione va confermata dall'elettricista che firma la
+  dichiarazione di conformità.
+- Se il cavo deve servire anche per un eventuale PoE, deve essere dichiarato anche come cavo
+  di rete (Cat5e o Cat6).
+- **Schermo** continuo per tutta la linea, collegato a terra **in un solo punto**, vicino al
+  Pi. Al nodo lo schermo passa dal cavo in ingresso a quello in uscita senza toccare la
+  massa della scheda.
+- **CANH e CANL sempre nella stessa coppia intrecciata.**
+- Dal nodo al rilevatore: cavo da allarme a 4 fili (+12 V, GND, i due fili della linea).
+
+## 5. Topologia (da decidere)
+
+Ogni nodo sta in fondo a una sua canalina: dal punto centrale parte un cavo per nodo. Le
+opzioni valutate:
+
+**A. Andata e ritorno su coppie diverse (consigliata).** In ogni cavo una coppia porta il
+CAN al nodo e un'altra lo riporta al centro; nel quadro il ritorno di un cavo si collega
+all'andata del successivo. Per il CAN è un'unica linea continua, a norma.
+
+| Coppia | Uso |
+|---|---|
+| blu | CAN andata (CANH / CANL) |
+| arancio | CAN ritorno (CANH / CANL) |
+| verde, marrone | +12 V / GND |
+
+- Entrambe le terminazioni da 120 Ω stanno nel quadro (sul HAT e sul ritorno dell'ultimo
+  cavo): i nodi sono tutti uguali, senza jumper.
+- La lunghezza del bus è la somma di 2 × ogni cavo: fino a ~500 m a 125 kbit/s, oltre si
+  scende a 50 kbit/s.
+- Un cavo tagliato ferma tutto il bus (l'heartbeat lo rileva subito).
+
+**B. Stella.** Non prevista dallo standard ma funzionante a bassa velocità (50 kbit/s):
+resistenze distribuite (in parallelo ~60 Ω), transceiver CAN SIC, collaudo con i contatori
+degli errori. Usa una sola coppia per il CAN.
+
+**C. Hub CAN attivo** ("CAN star coupler"): ogni ramo è un segmento a norma e un ramo in
+corto o tagliato non ferma gli altri. Più costoso; utile per l'antifurto se un cavo tagliato
+non deve mettere fuori uso tutti i nodi.
+
+**D. PoE.** Lo stesso cablaggio a stella va bene anche per il PoE (switch 802.3af/at; i
+dispositivi non PoE sullo stesso switch non ricevono tensione). Software già pronto
+(HTTP, OTA, pagina web), ma nodi più costosi e Ethernet da verificare in esp-hal (servirebbe
+un W5500 via SPI). Il cavo da posare è lo stesso, quindi la scelta si può rimandare.
+
+## 6. Protocollo CAN
+
+**CAN 2.0 con un protocollo nostro, non CANopen.** CANopen serve a far lavorare insieme
+dispositivi di produttori diversi (dizionario degli oggetti, NMT, SDO/PDO, file EDS); qui i
+nodi sono tutti nostri e i messaggi pochi, e non c'è uno stack CANopen maturo per esp-hal
+in Rust no_std. Da CANopen si prendono alcune idee:
+
+- **ID a 11 bit = funzione (4 bit alti) + nodo (7 bit bassi).** Il CAN fa vincere l'ID più
+  basso, quindi le funzioni urgenti hanno i codici più bassi.
+- **Heartbeat** periodico di ogni nodo: se manca, il Pi segnala "nodo perso".
+- **Messaggio di avvio** con versione del firmware e MAC: il Pi sa che il nodo si è
+  riavviato e gli rimanda lo stato dei relè.
+- **Eventi subito, stato completo a intervalli:** un messaggio perso si recupera al giro
+  dopo.
+- I tipi dei messaggi stanno in un **crate condiviso** tra firmware e server, così le due
+  parti non possono interpretare i byte in modo diverso.
+
+Bozza dei codici di funzione (da dettagliare con formati e intervalli):
+
+| Funzione | Direzione | Contenuto |
+|---|---|---|
+| 0x1 | nodo → Pi | evento antifurto: allarme, sabotaggio, tamper |
+| 0x2 | Pi → nodo | comando: relè, stato dell'impianto |
+| 0x4 | nodo → Pi | stato degli ingressi (periodico) |
+| 0x6 | nodo → Pi | presenza |
+| 0x8 | nodo → Pi | temperatura, tensione del bus |
+| 0xC | nodo → Pi | avvio: versione del firmware, MAC |
+| 0xE | nodo → Pi | heartbeat |
+| 0xF | entrambe | riservato: configurazione e assegnazione dell'ID |
+
+Velocità: 125 kbit/s (50 kbit/s per bus lunghi o a stella).
+
+Il CAN non ha autenticazione: chi si collega fisicamente al bus può inviare messaggi. Per un
+bus dentro casa è accettato; in futuro si può aggiungere un contatore e una firma breve ai
+comandi più delicati (disinserimento, sirena).
+
+## 7. Configurazione dei nodi
+
+- **`NODE_ID` (1–126) via software**, in `device.env` e nella pagina dei parametri del
+  sensore, accanto a `DEVICE_ID` e `TEMP_OFFSET`. Niente DIP switch: occuperebbe pin che non
+  ci sono.
+- Un nodo senza `NODE_ID` **non trasmette** sul bus.
+- **Duplicati:** se il Pi vede due MAC diversi con lo stesso `NODE_ID` segnala "ID
+  duplicato" (intercetta anche un nodo estraneo).
+- Sul Pi la tabella delle zone collega `NODE_ID`, nome della zona e colonne del CSV.
+- In futuro: assegnazione dell'ID dalla pagina del Pi (un nodo nuovo si annuncia con il MAC;
+  l'ID 127 è riservato ai nodi non configurati).
+
+## 8. Comportamento in caso di guasto
+
+- **Nodo perso** (manca l'heartbeat): allarme "nodo perso" se l'impianto è inserito,
+  avviso se è disinserito.
+- **Pi che non risponde:** la caldaia passa a un termostato locale semplice sul nodo dopo N
+  minuti senza comandi (oppure si spegne).
+- **Nodo spento o bloccato:** caldaia spenta (contatto NA), sirena autoalimentata comandata
+  in modo che suoni se la linea viene tolta.
+- **Sirena indipendente dal Pi:** un nodo fa suonare la sirena se manca l'heartbeat del Pi
+  con l'impianto inserito.
+- **Mancanza di rete elettrica:** UPS per Pi e rete, batteria tampone per il bus; la
+  tensione del bus è letta da ogni nodo.
+
+## 9. Raspberry Pi
+
+- HAT CAN con MCP2515 (PiCAN2 o Waveshare RS485 CAN HAT), terminazione inserita.
+- In `config.txt`, `dtoverlay=mcp2515-can0,oscillator=...` con la frequenza del quarzo
+  dell'HAT (8, 12 o 16 MHz, scritta sul quarzo): se è sbagliata il bus non funziona.
+- Il server legge `can0` (SocketCAN, crate `socketcan`) e scrive gli stessi CSV di oggi.
+- Avvio da SSD su USB, log in RAM, backup periodico dei dati, watchdog hardware attivo.
+
+## 10. Prototipo
+
+Moduli per scrivere e provare il firmware prima del PCB, collegati con i pin di §3.2:
+
+- ESP32-DevKitC (WROOM-32E)
+- modulo SN65HVD230
+- modulo con 2 relè comandabile a 3,3 V
+- radar HLK-LD2410C
+- schedina TMP117 (o SHT41)
+- modulo buck 12 V → 5 V
+- resistenze da 2,2 kΩ e 4,7 kΩ per provare gli ingressi bilanciati
+- per il Pi: HAT CAN MCP2515
+
+## 11. Decisioni aperte
+
+- Topologia della rete (§5).
+- Formati, intervalli e dettagli del protocollo (§6).
+- Scatola del nodo e posizione di radar e sensore di temperatura.
+- Comportamento della caldaia senza Pi: termostato locale o spegnimento (§8).
