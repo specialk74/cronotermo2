@@ -14,33 +14,58 @@ nell'ultima sezione.
   parametri del sensore. Se il Wi-Fi è disturbato, al massimo salta un aggiornamento.
 - **Un unico tipo di scheda** per tutti i nodi: temperatura, presenza, ingressi
   dell'antifurto, due relè.
-- **Tutto sotto UPS:** Raspberry Pi, rete e alimentatore del bus.
+- **Alimentazione centrale con batteria:** un alimentatore da antifurto a 13,8 V con
+  batteria tampone alimenta bus, nodi, Raspberry Pi e rete (§2.1): l'impianto continua a
+  funzionare per ore senza corrente.
+- **Avvisi anche senza internet:** un nodo comunicatore con modem cellulare manda SMS e
+  chiama, anche se il Pi è fermo (§6.1).
 - **La logica non dipende da Home Assistant** (vedi §2).
 - I CSV delle zone restano quelli di oggi: grafici e storico non cambiano.
 
 ## 2. Architettura
 
 ```
-                    UPS
-                     │
-   ┌─────────────────┼──────────────────────┐
-   │                 │                      │
- router/switch   Raspberry Pi          alimentatore 13,8 V
-                 + HAT CAN (MCP2515)    con batteria tampone
-                     │                      │
-                     └──── bus CAN + 12 V ──┴──── nodo 1, nodo 2, … nodo N
+ 230 V ─ alimentatore antifurto 13,8 V ─┬─ batteria 17–18 Ah (o più)
+         uscite "rete assente",         ├─ convertitore 12 → 5 V 3 A ─ Raspberry Pi + HAT CAN
+         "batteria bassa"               ├─ router, switch, ONT (se a 12 V)
+                                        └─ bus CAN + 12 V ─┬─ nodo 1 … nodo N
+                                                           └─ nodo comunicatore (modem LTE)
 ```
 
 - **Centrale: Raspberry Pi con il software di questo repository.** Basta il Pi 3: il
   server usa pochi MB di RAM. Se un giorno va sostituito, un Pi 4 o Pi 5 da 1 GB (nel 2026
   le versioni con più RAM sono rincarate per il costo delle memorie; le schede di altre
   marche con connettore compatibile costano di più e hanno driver meno sicuri).
+- **Alimentazione: §2.1.**
 - **Memoria affidabile obbligatoria:** avvio da SSD su USB invece della scheda SD, log in
   RAM, backup periodico dei CSV (vedi §9).
 - **Home Assistant (Green) non fa da centrale:** non ha GPIO né connettore per gli HAT, il
   software custom ci girerebbe solo come add-on, e gli aggiornamenti mensili di Home
   Assistant non devono poter toccare antifurto e caldaia. Se servirà, il Pi pubblicherà gli
   stati via MQTT (con MQTT discovery) e Home Assistant sarà solo un'interfaccia in più.
+
+### 2.1 Alimentazione in continua da 13,8 V
+
+Scelta al posto di un UPS classico a 230 V per centrale, rete e antifurto:
+
+- **Più efficiente:** niente doppia conversione (batteria → 230 V → continua), che in un
+  UPS classico spreca il 20–30%.
+- **Autonomia lunga:** consumo stimato ~35–40 W (Pi con SSD ~5 W, router e ONT ~10–15 W,
+  switch ~5 W, nodi ~10 W, rilevatori e radar ~5 W). Una batteria da 18 Ah (~215 Wh) dura
+  4–5 ore; per una notte intera due batterie o una più grande. Gli antifurto certificati
+  devono reggere 12–30 ore.
+- **Alimentatore:** switching per antifurto, 13,8 V 3–5 A, con alloggiamento per la
+  batteria e uscite di segnalazione "rete assente" e "batteria bassa" (produttori di
+  centrali di allarme). Le due uscite vanno a due ingressi del nodo comunicatore, che sta
+  nel quadro (§6.1): il Pi sa subito quando manca la corrente.
+- **Raspberry Pi:** da un convertitore 12 → 5 V 3 A di qualità (il Pi 3B+ con SSD su USB
+  ne assorbe fino a ~1,5 A).
+- **Router, switch, ONT della fibra:** alimentati a 12 V dallo stesso alimentatore, se la
+  loro tensione lo permette (da verificare sull'etichetta); altrimenti un convertitore.
+- **SSD e spegnimento improvviso:** con la batteria lo spegnimento improvviso diventa raro;
+  quando la tensione scende sotto una soglia (batteria quasi scarica) il Pi si spegne in
+  modo ordinato.
+- Un UPS classico resta utile per il resto della casa (PC, NAS), separato da questo.
 
 ## 3. Scheda del nodo
 
@@ -253,11 +278,53 @@ Bozza dei codici di funzione (da dettagliare con formati e intervalli):
 | 0xE | nodo → Pi | heartbeat |
 | 0xF | entrambe | riservato: configurazione e assegnazione dell'ID |
 
+Codici aggiunti per il comunicatore (§6.1):
+
+| Funzione | Direzione | Contenuto |
+|---|---|---|
+| 0x3 | Pi → comunicatore | richiesta di avviso: codice evento, zona, SMS e/o chiamata |
+| 0xA | comunicatore → Pi | stato: segnale, registrazione in rete, esito dell'ultimo avviso |
+
+Un messaggio CAN porta al massimo 8 byte: il testo degli SMS non viaggia sul bus. Il
+comunicatore compone il testo da un codice evento e dal numero della zona, con i nomi delle
+zone e i numeri di telefono salvati nella sua configurazione.
+
 Velocità: 125 kbit/s (50 kbit/s per bus lunghi o a stella).
 
 Il CAN non ha autenticazione: chi si collega fisicamente al bus può inviare messaggi. Per un
 bus dentro casa è accettato; in futuro si può aggiungere un contatore e una firma breve ai
 comandi più delicati (disinserimento, sirena).
+
+### 6.1 Comunicatore cellulare
+
+Serve quando manca la corrente e il router si spegne, o quando qualcuno taglia la linea
+internet fuori casa.
+
+- **Nodo dedicato sul bus CAN**, nel quadro accanto al Pi: ESP32 + modem **LTE Cat-1**
+  (es. SIMCom A7670E, Quectel EC25/EG25) con SMS, chiamate vocali e dati. **Niente moduli
+  solo 2G** (es. SIM800L): le reti 2G e 3G vengono spente (in Italia il 3G lo è già).
+- **Perché sul bus e non sul Pi:** sul CAN ogni nodo vede tutti i messaggi, quindi il
+  comunicatore ascolta direttamente gli eventi dei nodi e avvisa anche se il Pi è bloccato.
+- **Funzionamento normale:** il Pi gli chiede SMS o chiamata per gli eventi importanti
+  (allarme, sabotaggio, corrente assente, batteria bassa); le notifiche Telegram continuano
+  a passare da internet quando c'è.
+- **Senza Pi:** con l'impianto inserito, se vede un allarme sul bus o non riceve più
+  l'heartbeat del Pi, chiama e manda l'SMS da solo.
+- **Chiamata vocale** ai numeri impostati per gli allarmi: più difficile da ignorare di una
+  notifica.
+- **Ingressi:** le uscite "rete assente" e "batteria bassa" dell'alimentatore (§2.1).
+- **Alimentazione:** il modem ha picchi di 2 A; convertitore dedicato 12 V → ~4 V 2–3 A (o
+  la batteria al litio della scheda), dal 13,8 V con batteria tampone.
+- **Antenna** fuori da scatole metalliche, nel punto con il segnale migliore (verificato
+  prima con il telefono).
+- **SIM:** fisica, di un operatore normale, con SMS e voce verso numeri di telefono (le SIM
+  "IoT" spesso non mandano SMS a numeri normali e non fanno chiamate). In Italia una SIM
+  inutilizzata per 12 mesi viene disattivata: il comunicatore manda un **SMS di prova
+  periodico** (es. settimanale), che verifica anche che il canale funzioni.
+- **Disturbo del segnale:** anche il cellulare si può disturbare. Il comunicatore segnala
+  sul bus la perdita del segnale; con l'impianto inserito la sirena locale suona comunque.
+  Tre canali indipendenti: internet, cellulare, sirena.
+- In futuro, facoltativo: connessione dati di riserva per il Pi (Telegram senza router).
 
 ## 7. Configurazione dei nodi
 
@@ -281,8 +348,11 @@ comandi più delicati (disinserimento, sirena).
   in modo che suoni se la linea viene tolta.
 - **Sirena indipendente dal Pi:** un nodo fa suonare la sirena se manca l'heartbeat del Pi
   con l'impianto inserito.
-- **Mancanza di rete elettrica:** UPS per Pi e rete, batteria tampone per il bus; la
-  tensione del bus è letta da ogni nodo.
+- **Mancanza di rete elettrica:** tutto resta acceso dalla batteria dell'alimentatore
+  (§2.1); l'uscita "rete assente" arriva al comunicatore, che avvisa via SMS; la tensione del
+  bus è letta da ogni nodo; con la batteria quasi scarica il Pi si spegne in modo ordinato.
+- **Internet assente** (router spento o linea tagliata): avvisi via SMS e chiamata dal
+  comunicatore.
 
 ## 9. Raspberry Pi
 
@@ -290,7 +360,9 @@ comandi più delicati (disinserimento, sirena).
 - In `config.txt`, `dtoverlay=mcp2515-can0,oscillator=...` con la frequenza del quarzo
   dell'HAT (8, 12 o 16 MHz, scritta sul quarzo): se è sbagliata il bus non funziona.
 - Il server legge `can0` (SocketCAN, crate `socketcan`) e scrive gli stessi CSV di oggi.
-- Avvio da SSD su USB, log in RAM, backup periodico dei dati, watchdog hardware attivo.
+- Avvio da SSD su USB (es. Crucial BX500 o Samsung 870 EVO con un cavo USB–SATA di marca:
+  il Pi 3B+ non ha connettore M.2), log in RAM, backup periodico dei dati, watchdog hardware
+  attivo.
 
 ## 10. Prototipo
 
@@ -304,6 +376,10 @@ Moduli per scrivere e provare il firmware prima del PCB, collegati con i pin di 
 - modulo buck 12 V → 5 V
 - resistenze da 2,2 kΩ e 4,7 kΩ per provare gli ingressi bilanciati
 - per il Pi: HAT CAN MCP2515
+- comunicatore: scheda con ESP32 e modem LTE Cat-1 (es. LilyGO T-A7670E) + modulo
+  SN65HVD230, SIM fisica
+- alimentatore da antifurto 13,8 V con batteria e uscite di segnalazione, convertitore
+  12 → 5 V 3 A per il Pi
 
 ## 11. Decisioni aperte
 
@@ -311,3 +387,5 @@ Moduli per scrivere e provare il firmware prima del PCB, collegati con i pin di 
 - Formati, intervalli e dettagli del protocollo (§6).
 - Scatola del nodo e posizione di radar e sensore di temperatura.
 - Comportamento della caldaia senza Pi: termostato locale o spegnimento (§8).
+- Tensione di alimentazione di router, switch e ONT (12 V diretti o convertitore, §2.1).
+- Elenco degli eventi che generano SMS e chiamata, e numeri da avvisare (§6.1).
