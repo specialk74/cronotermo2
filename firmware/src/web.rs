@@ -437,6 +437,14 @@ async fn receive(
                 return Err(err("422 Unprocessable Content", alloc::format!("immagine per un altro chip (id {chip})")));
             }
         }
+        // la flash va cancellata prima di scriverla, e si scrive a parole da 4 byte: l'ultimo
+        // pezzo viene completato con 0xFF (lo stato della flash cancellata)
+        region
+            .erase(written as u32, (written + SECTOR) as u32)
+            .map_err(|e| err("500 Internal Server Error", alloc::format!("cancellazione: {e:?}")))?;
+        let padded = fill.next_multiple_of(4);
+        buf[fill..padded].fill(0xFF);
+        fill = padded;
         region.write(written as u32, &buf[..fill]).map_err(|e| err("500 Internal Server Error", alloc::format!("scrittura: {e:?}")))?;
         written += fill;
         fill = 0;
@@ -475,7 +483,7 @@ fn rollback(
 }
 
 /// Controlla l'immagine scritta: header, segmenti, checksum e SHA-256 finale.
-fn verify(region: &mut partitions::FlashRegion<'_, '_>, total: usize, buf: &mut [u8]) -> Result<(), alloc::string::String> {
+fn verify(region: &mut partitions::AutoFlashRegion<'_, '_>, total: usize, buf: &mut [u8]) -> Result<(), alloc::string::String> {
     let mut read = |offset: usize, out: &mut [u8]| {
         region.read(offset as u32, out).map_err(|e| alloc::format!("rilettura: {e:?}"))
     };

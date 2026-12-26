@@ -53,7 +53,7 @@ use esp_hal::rtc_cntl::Rtc;
 use esp_hal::time::Rate;
 use esp_hal::timer::timg::TimerGroup;
 use esp_radio::wifi::sta::StationConfig;
-use esp_bootloader_esp_idf::partitions::FlashStorage;
+use esp_hal::flash::{Config as FlashConfig, Flash};
 use esp_radio::wifi::{AuthenticationMethodConfig, Config as WifiConfig, Interface, WifiController};
 use log::{error, info, warn};
 use static_cell::StaticCell;
@@ -80,7 +80,7 @@ async fn main(spawner: Spawner) -> ! {
     esp_alloc::heap_allocator!(#[esp_hal::ram(reclaimed)] size: 66320);
 
     let timg0 = TimerGroup::new(peripherals.TIMG0);
-    esp_rtos::start(timg0.timer0, peripherals.FROM_CPU_INTR0);
+    esp_rtos::start(timg0.timer0);
 
     let boot = watchdog::boot_reason();
     status::update(|st| st.boot = boot);
@@ -90,7 +90,9 @@ async fn main(spawner: Spawner) -> ! {
     spawner.spawn(watchdog::watchdog_task(rtc).expect("task watchdog"));
 
     // parametri: salvati in flash dalla pagina web, altrimenti quelli di device.env
-    let mut flash = FlashStorage::new(peripherals.FLASH);
+    // il driver di esp-hal tiene fermi gli interrupt durante le scritture: sull'ESP32 un
+    // interrupt del Wi-Fi a metà scrittura bloccherebbe il chip
+    let mut flash = Flash::new(peripherals.FLASH, FlashConfig::default()).expect("flash");
     let config::Loaded { cfg, factory, from_page, factory_saved } = config::load(&mut flash);
     static CONFIG: StaticCell<Config> = StaticCell::new();
     let cfg: &'static Config = CONFIG.init(cfg);

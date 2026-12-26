@@ -35,6 +35,8 @@ struct Block {
 const USER: Block = Block { magic: b"CTS1", offset: 0 };
 const FACTORY: Block = Block { magic: b"CTF1", offset: 0x1000 };
 const MAX_LEN: usize = 2048;
+/// Dimensione di un settore della flash: si cancella solo un settore intero.
+const SECTOR: u32 = 0x1000;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Config {
@@ -285,7 +287,12 @@ fn with_nvs<R>(
     let entry = pt
         .find_partition(PartitionType::Data(DataPartitionSubType::Nvs))?
         .ok_or(partitions::Error::Invalid)?;
-    f(&mut entry.as_flash_region(flash))
+    f(&mut entry.as_flash_region(flash)?)
+}
+
+/// Cancella il settore del blocco (un blocco per settore), come serve prima di scriverlo.
+fn erase_block(region: &mut partitions::FlashRegion<'_, '_>, block: Block) -> Result<(), partitions::Error> {
+    region.erase(block.offset, block.offset + SECTOR)
 }
 
 /// Testo di un blocco, se presente e integro.
@@ -316,7 +323,12 @@ fn write_block(flash: &mut FlashStorage<'_>, block: Block, text: &str) -> Result
     data.extend_from_slice(&(text.len() as u16).to_le_bytes());
     data.extend_from_slice(text.as_bytes());
     data.extend_from_slice(&checksum(text.as_bytes()));
-    with_nvs(flash, |region| region.write(block.offset, &data))
+    // la flash si scrive a parole da 4 byte: il resto resta 0xFF, come dopo la cancellazione
+    data.resize(data.len().next_multiple_of(4), 0xFF);
+    with_nvs(flash, |region| {
+        erase_block(region, block)?;
+        region.write(block.offset, &data)
+    })
 }
 
 pub struct Loaded {
@@ -381,5 +393,5 @@ pub fn save(flash: &mut FlashStorage<'_>, cfg: &Config) -> Result<(), partitions
 
 /// Torna alla configurazione di fabbrica cancellando i parametri della pagina.
 pub fn reset(flash: &mut FlashStorage<'_>) -> Result<(), partitions::Error> {
-    with_nvs(flash, |region| region.write(USER.offset, &[0xFF; 6]))
+    with_nvs(flash, |region| erase_block(region, USER))
 }

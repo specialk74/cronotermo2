@@ -121,11 +121,12 @@ jobs:
         if: matrix.chip == 'esp32'
         uses: esp-rs/xtensa-toolchain@v1.7.0
         with:
-          # NON "latest": con Rust 1.100.0.0 ed esp-hal 1.2 il firmware non arriva a main e il
-          # watchdog RTC lo riavvia all'infinito (esp-rs/esp-hal#7144, #7164). È successo con la
-          # 0.1.30 installata via OTA sulla Cantina il 26/12/2026. Sbloccare solo passando a
-          # esp-hal 1.3, e solo dopo averlo provato su un sensore via USB.
-          version: 1.97.0.0
+          # Versione fissa, non "latest": una toolchain nuova va provata prima su un sensore via
+          # USB. Con la 1.100.0.0 ed esp-hal 1.2 il firmware non arrivava a main e il watchdog
+          # RTC lo riavviava all'infinito (esp-rs/esp-hal#7144, #7164): è successo con la 0.1.30
+          # sulla Cantina il 26/12/2026. Con esp-hal 1.3 la 1.100.0.0 funziona (provata via USB
+          # e via OTA); esp-bootloader-esp-idf 0.7 la richiede come minimo.
+          version: 1.100.0.0
           default: false
           buildtargets: esp32
           ldproxy: false
