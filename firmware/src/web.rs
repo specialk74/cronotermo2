@@ -343,6 +343,7 @@ fn page(ctx: &Ctx<'_>, form: Option<&[(String, String)]>, message: Option<&str>)
         }
         let up = Instant::now().as_secs();
         row(&mut h, "Acceso da", &alloc::format!("{} h {} min", up / 3600, up / 60 % 60));
+        row(&mut h, "Ultimo riavvio", s.boot);
         row(
             &mut h,
             "Parametri",

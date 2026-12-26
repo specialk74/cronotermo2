@@ -17,10 +17,12 @@ pub struct Status {
     pub measurement: Option<(Measurement, Instant)>,
     /// esito dell'ultimo invio al Pi, messaggio, quando
     pub send: Option<(bool, String, Instant)>,
+    /// perché il chip si è avviato l'ultima volta (src/watchdog.rs)
+    pub boot: &'static str,
 }
 
 static STATUS: Mutex<RefCell<Status>> =
-    Mutex::new(RefCell::new(Status { wifi: None, sensor: None, sensor_lost: None, measurement: None, send: None }));
+    Mutex::new(RefCell::new(Status { wifi: None, sensor: None, sensor_lost: None, measurement: None, send: None, boot: "" }));
 
 pub fn update(f: impl FnOnce(&mut Status)) {
     critical_section::with(|cs| f(&mut STATUS.borrow_ref_mut(cs)));

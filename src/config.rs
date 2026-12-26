@@ -28,6 +28,9 @@ pub struct Config {
     /// Un dispositivo è "connesso" se ha mandato dati negli ultimi N minuti
     /// (`ONLINE_MINUTES`, default 5).
     pub online_minutes: i64,
+    /// Avviso su Telegram se un sensore non manda dati da N minuti (`ALERT_MINUTES`,
+    /// default 30; 0 = mai). Vedi src/alerts.rs.
+    pub alert_minutes: i64,
 }
 
 impl Config {
@@ -36,6 +39,7 @@ impl Config {
     /// - `DATA_DIR` (`/home/pi/data`)
     /// - `WORK_DIR` (cartella corrente)
     /// - `ONLINE_MINUTES` (5): oltre, il LED del dispositivo nella pagina diventa rosso
+    /// - `ALERT_MINUTES` (30): oltre, avviso su Telegram (0 = mai)
     /// - `APIKEY_FILE` (`/home/pi/Cronotermo/openweathermap_apikey.txt`):
     ///   prima riga = API key OpenWeatherMap, seconda riga = città.
     pub fn from_env() -> Self {
@@ -83,7 +87,13 @@ impl Config {
             .filter(|m| *m > 0)
             .unwrap_or(5);
 
-        Config { port, data_dir, work_dir, zone, weather, online_minutes }
+        let alert_minutes = std::env::var("ALERT_MINUTES")
+            .ok()
+            .and_then(|m| m.parse().ok())
+            .filter(|m| *m >= 0)
+            .unwrap_or(30);
+
+        Config { port, data_dir, work_dir, zone, weather, online_minutes, alert_minutes }
     }
 
     /// Le zone con un dispositivo (tutte tranne il meteo).

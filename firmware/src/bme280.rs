@@ -5,6 +5,9 @@
 use embedded_hal::i2c::I2c;
 
 const REG_ID: u8 = 0xD0;
+const REG_RESET: u8 = 0xE0;
+/// Scritto in REG_RESET: stesso effetto di un'accensione.
+const RESET_CMD: u8 = 0xB6;
 const REG_CALIB_TP: u8 = 0x88;
 const REG_CALIB_H: u8 = 0xE1;
 const REG_CTRL_HUM: u8 = 0xF2;
@@ -94,8 +97,16 @@ impl<E> From<E> for Error<E> {
 
 impl<I: I2c> Bme280<I> {
     /// Cerca il sensore a 0x76 e 0x77 e ne legge la calibrazione.
-    pub fn probe(mut i2c: I) -> Result<Self, (I, Error<I::Error>)> {
+    ///
+    /// Prima di leggere l'ID manda il comando di reset: un chip rimasto in uno stato strano
+    /// (per esempio dopo una corrente tornata a scatti) riparte come appena acceso, senza
+    /// doverlo spegnere. `delay_ms` serve ad aspettare che riparta (2 ms dal datasheet).
+    pub fn probe(mut i2c: I, mut delay_ms: impl FnMut(u32)) -> Result<Self, (I, Error<I::Error>)> {
         for addr in [0x76, 0x77] {
+            // se all'indirizzo non risponde nessuno la scrittura fallisce: si prova comunque l'ID
+            if i2c.write(addr, &[REG_RESET, RESET_CMD]).is_ok() {
+                delay_ms(5);
+            }
             let mut id = [0u8];
             if i2c.write_read(addr, &[REG_ID], &mut id).is_err() {
                 continue;

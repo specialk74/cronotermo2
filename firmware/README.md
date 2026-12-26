@@ -49,9 +49,23 @@ grafico che un valore falso) e controlla solo il collegamento con il Pi:
 
 - se all'avvio non c'è, lo cerca a ogni ciclo: si può collegare anche dopo;
 - dopo 3 letture fallite di fila lo cerca di nuovo da capo e rilegge la calibrazione;
+- ogni ricerca comincia con il comando di reset del BME280 (0xB6 in 0xE0): un chip rimasto
+  in uno stato strano, per esempio dopo una corrente tornata a scatti, riparte come appena
+  acceso. Non basta se il chip non risponde proprio: allora va tolta l'alimentazione;
 - le letture con valori impossibili (fuori da -40…85 °C o 300…1100 hPa) contano come errori;
 - se il bus I²C resta bloccato, esp-hal lo sblocca dopo il timeout (9 impulsi su SCL e STOP);
 - la pagina web mostra "non risponde da N minuti".
+
+Riavvii automatici (src/watchdog.rs), dopo il blackout del 23/12/2026 che ha lasciato la
+Cantina muta finché non è stata spenta e riaccesa:
+
+- **watchdog hardware** (RWDT): se il programma si blocca per 60 s il chip si riavvia;
+- **nessun invio riuscito al Pi per 15 minuti** (anche dall'accensione): riavvio software,
+  che riparte da capo con Wi-Fi, rete, I²C e sensore. Succede anche con il Pi spento o il
+  sensore scollegato (un riavvio ogni 15 minuti, senza danni); non succede se manca
+  l'indirizzo del server, per non interrompere chi lo corregge dalla pagina;
+- la pagina web mostra il motivo dell'ultimo riavvio (accensione, calo di tensione,
+  watchdog, nessun invio, aggiornamento o parametri).
 
 ## Compilare e flashare
 

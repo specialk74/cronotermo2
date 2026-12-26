@@ -3,6 +3,9 @@
 //! giornaliero (di oggi o di ieri, a cavallo della mezzanotte): vale anche subito dopo un
 //! riavvio del server.
 //!
+//! Sotto la lettura attuale ci sono la minima e la massima della giornata mostrata nel
+//! grafico (oggi o un giorno passato), con l'ora in cui sono state misurate.
+//!
 //! Accanto al nome c'è la versione del firmware: il server ricorda da quale indirizzo arriva
 //! ogni zona (`POST /data3`) e chiede `GET /version` al sensore ([`Registry`]).
 
@@ -11,10 +14,8 @@ use std::net::{IpAddr, SocketAddr};
 use std::path::Path;
 use std::time::Instant;
 
-use chrono::{DateTime, Duration, Local};
+use chrono::{DateTime, Duration, Local, NaiveDate, NaiveDateTime};
 use tokio::sync::Mutex;
-
-use chrono::NaiveDateTime;
 
 use crate::config::Zona;
 use crate::plot::esc;
@@ -30,6 +31,28 @@ pub struct DeviceStatus {
     pub reading: Option<Reading>,
     /// la pagina del sensore è raggiungibile attraverso il Pi (indirizzo noto)
     pub page: bool,
+    /// giorno mostrato nel grafico, e la sua temperatura minima e massima (se ci sono dati)
+    pub range_day: NaiveDate,
+    pub range: Option<DayRange>,
+}
+
+/// Temperatura minima e massima di un giorno, con l'ora: la prima volta che è stata
+/// raggiunta, come le annotazioni del grafico.
+#[derive(Debug, PartialEq)]
+pub struct DayRange {
+    pub min: (NaiveDateTime, f64),
+    pub max: (NaiveDateTime, f64),
+}
+
+impl DayRange {
+    pub fn of(points: &[(NaiveDateTime, Option<f64>)]) -> Option<Self> {
+        let mut valid = points.iter().filter_map(|(t, v)| v.map(|v| (*t, v)));
+        let first = valid.next()?;
+        let (min, max) = valid.fold((first, first), |(lo, hi), p| {
+            (if p.1 < lo.1 { p } else { lo }, if p.1 > hi.1 { p } else { hi })
+        });
+        Some(DayRange { min, max })
+    }
 }
 
 pub struct Reading {
@@ -142,17 +165,23 @@ impl DeviceStatus {
     }
 }
 
-pub fn status(data_dir: &Path, zones: &[Zona], now: DateTime<Local>) -> Vec<DeviceStatus> {
+/// Quando è arrivato l'ultimo dato della zona: ora di modifica del suo file di oggi o di ieri.
+pub fn last_data(data_dir: &Path, luogo: &str, now: DateTime<Local>) -> Option<DateTime<Local>> {
+    [now, now - Duration::days(1)]
+        .iter()
+        .filter_map(|day| std::fs::metadata(storage::day_file_path(data_dir, luogo, day)).ok())
+        .filter_map(|m| m.modified().ok())
+        .map(DateTime::<Local>::from)
+        .max()
+}
+
+/// Stato attuale delle zone, più minima e massima del giorno `day` (quello del grafico).
+pub fn status(data_dir: &Path, zones: &[Zona], now: DateTime<Local>, day: DateTime<Local>) -> Vec<DeviceStatus> {
     zones
         .iter()
         .map(|z| {
             let days = [now, now - Duration::days(1)];
-            let last = days
-                .iter()
-                .filter_map(|day| std::fs::metadata(storage::day_file_path(data_dir, &z.luogo, day)).ok())
-                .filter_map(|m| m.modified().ok())
-                .map(DateTime::<Local>::from)
-                .max();
+            let last = last_data(data_dir, &z.luogo, now);
             // ultima lettura valida: nel file di oggi, altrimenti in quello di ieri
             let reading = days.iter().find_map(|day| {
                 let file = storage::read_day_file(&storage::day_file_path(data_dir, &z.luogo, day)).ok()??;
@@ -161,7 +190,20 @@ pub fn status(data_dir: &Path, zones: &[Zona], now: DateTime<Local>) -> Vec<Devi
                 let pressure = z.pressione.as_deref().and_then(last_valid).map(|(_, p)| p);
                 Some(Reading { at: t, temperature, pressure })
             });
-            DeviceStatus { name: z.luogo.clone(), last, firmware: None, reading, page: false }
+            let range = storage::read_day_file(&storage::day_file_path(data_dir, &z.luogo, &day))
+                .ok()
+                .flatten()
+                .and_then(|f| f.series(&z.colonna))
+                .and_then(|points| DayRange::of(&points));
+            DeviceStatus {
+                name: z.luogo.clone(),
+                last,
+                firmware: None,
+                reading,
+                page: false,
+                range_day: day.date_naive(),
+                range,
+            }
         })
         .collect()
 }
@@ -199,13 +241,14 @@ pub fn html(list: &[DeviceStatus], now: DateTime<Local>, window: Duration, serve
             }
             None => r#"<div class="temp none">– °C</div><div class="press">– hPa</div>"#.to_string(),
         };
+        let range = range_html(d, now.date_naive());
         let link = if d.page {
             format!(r#"<a class="page" href="/sensore/{0}/">pagina del sensore ›</a>"#, esc(&d.name))
         } else {
             String::new()
         };
         h.push_str(&format!(
-            r#"<div class="device{}" title="{state} ({title})"><div class="name"><span class="led {class}"></span>{}{version}</div>{values}{link}</div>"#,
+            r#"<div class="device{}" title="{state} ({title})"><div class="name"><span class="led {class}"></span>{}{version}</div>{values}{range}{link}</div>"#,
             if online { "" } else { " stale" },
             esc(&d.name)
         ));
@@ -213,6 +256,25 @@ pub fn html(list: &[DeviceStatus], now: DateTime<Local>, window: Duration, serve
     h.push_str(&format!(r#"<div class="server">Raspberry Pi <span class="ver">{}</span></div>"#, esc(server_version)));
     h.push_str("</aside>");
     h
+}
+
+/// Minima e massima del giorno del grafico: "oggi", "ieri" o la data.
+fn range_html(d: &DeviceStatus, today: NaiveDate) -> String {
+    let day = match (today - d.range_day).num_days() {
+        0 => "oggi".to_string(),
+        1 => "ieri".to_string(),
+        _ => d.range_day.format("%d/%m/%Y").to_string(),
+    };
+    match &d.range {
+        Some(r) => format!(
+            r#"<div class="range"><div class="rday">min / max {day}</div><div><span class="lo">▼ {:.1} °C</span> <span class="at">{}</span></div><div><span class="hi">▲ {:.1} °C</span> <span class="at">{}</span></div></div>"#,
+            r.min.1,
+            r.min.0.format("%H:%M"),
+            r.max.1,
+            r.max.0.format("%H:%M")
+        ),
+        None => format!(r#"<div class="range"><div class="rday">min / max {day}</div><div class="at">nessun dato</div></div>"#),
+    }
 }
 
 /// Stile della pagina: grafico a sinistra e schede dei sensori a destra; su uno schermo
@@ -230,6 +292,9 @@ pub const CSS: &str = ".layout{display:flex;gap:14px;align-items:flex-start}\
 .temp{font-size:1.9em;font-weight:600;margin-top:4px;font-variant-numeric:tabular-nums}\
 .press{color:var(--soft);font-variant-numeric:tabular-nums}.when{font-size:.8em;color:var(--muted);margin-top:2px}\
 .server{font-size:.9em;color:var(--muted);text-align:right}\
+.range{margin-top:6px;padding-top:5px;border-top:1px solid var(--border);font-variant-numeric:tabular-nums}\
+.rday{font-size:.75em;color:var(--muted);text-transform:uppercase;letter-spacing:.03em}\
+.lo{color:#2b7bd6;font-weight:600}.hi{color:#d9481e;font-weight:600}.at{font-size:.85em;color:var(--muted)}\
 .page{display:inline-block;margin-top:5px;font-size:.85em;color:var(--link);text-decoration:none}\
 @media (max-width:760px){.layout{flex-direction:column-reverse;align-items:stretch}\
 .devices{flex-direction:row;flex-wrap:wrap;flex-basis:auto;width:100%}\
@@ -253,7 +318,7 @@ mod tests {
         .unwrap();
         let zona = |l: &str, c: &str, p: &str| Zona { luogo: l.into(), colonna: c.into(), pressione: Some(p.into()) };
         let zones = vec![zona("Cantina", "11618", "27651"), zona("Palestra", "2", "3")];
-        let mut list = status(&dir, &zones, now);
+        let mut list = status(&dir, &zones, now, now);
         list[0].firmware = Some(Firmware::Version("0.1.9".into()));
         list[0].page = true;
         list[1].firmware = Some(Firmware::Old);
@@ -271,7 +336,26 @@ mod tests {
         assert!(h.contains(r#"<div class="temp none">– °C</div>"#));
         assert!(h.contains(r#"Raspberry Pi <span class="ver">0.1.12</span>"#));
         assert!(h.contains("nessun dato da ieri"));
+        // minima e massima di oggi (la riga senza valori non conta); Palestra senza dati
+        assert!(h.contains(r#"<span class="lo">▼ 21.5 °C</span> <span class="at">09:00</span>"#));
+        assert!(h.contains(r#"<span class="hi">▲ 21.5 °C</span> <span class="at">09:00</span>"#));
+        assert!(h.contains(r#"min / max oggi</div><div class="at">nessun dato</div>"#));
+        // un giorno passato: la data al posto di "oggi"
+        let past = status(&dir, &zones, now, now - Duration::days(3));
+        assert!(past[0].range.is_none());
+        let label = (now - Duration::days(3)).format("min / max %d/%m/%Y").to_string();
+        assert!(html(&past, now, window, "x").contains(&label));
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn day_range_first_min_and_max() {
+        let t = |m: u32| NaiveDate::from_ymd_opt(2026, 12, 26).unwrap().and_hms_opt(10, m, 0).unwrap();
+        let points = vec![(t(0), Some(18.0)), (t(1), None), (t(2), Some(16.5)), (t(3), Some(19.2)), (t(4), Some(16.5))];
+        let r = DayRange::of(&points).unwrap();
+        assert_eq!(r.min, (t(2), 16.5));
+        assert_eq!(r.max, (t(3), 19.2));
+        assert_eq!(DayRange::of(&[(t(0), None)]), None);
     }
 
     #[test]

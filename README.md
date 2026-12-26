@@ -11,13 +11,18 @@ grafico del giorno su `/plot`.
 | `POST /data2` | lista di `{"token", "value"}` → accoda `<WORK_DIR>/data.csv` |
 | `POST /data3` | `{"id": zona, "<colonna>": v, ...}` → `<DATA_DIR>/<zona><AAAA><GGG>.csv` |
 | `POST /data4` | `{"id": zona, ...}` → accoda `<WORK_DIR>/<zona>.csv` |
-| `GET /plot[?days=N][&watt]` | pagina con lo stato dei dispositivi (LED verde: dati arrivati negli ultimi `ONLINE_MINUTES`, default 5; rosso altrimenti), la versione del firmware di ogni sensore (chiesta a `http://<ip>/version`, con l'indirizzo da cui arriva `/data3`; "NodeMCU" per il vecchio firmware) e quella del programma sul Pi e il grafico (SVG) del giorno, N giorni fa; passando il mouse (o il dito) sul grafico si vedono orario e valori di tutti i sensori; si ricarica da sola ogni minuto, ma non mentre si usa il grafico |
+| `GET /plot[?days=N][&watt]` | pagina con lo stato dei dispositivi (LED verde: dati arrivati negli ultimi `ONLINE_MINUTES`, default 5; rosso altrimenti), la versione del firmware di ogni sensore (chiesta a `http://<ip>/version`, con l'indirizzo da cui arriva `/data3`; "NodeMCU" per il vecchio firmware) e quella del programma sul Pi e il grafico (SVG) del giorno, N giorni fa; passando il mouse (o il dito) sul grafico si vedono orario e valori di tutti i sensori; nella scheda di ogni sensore anche la temperatura minima e massima del giorno mostrato, con l'ora; si ricarica da sola ogni minuto, ma non mentre si usa il grafico |
 | `GET`/`POST /sensore/<zona>/...` | pagina web del sensore attraverso il Pi (link "pagina del sensore" nella sua scheda): funziona anche da fuori casa via Tailscale. Inoltra a `http://<ip>/...` (indirizzo da cui arriva `/data3`) e riscrive i link della pagina; corpo al massimo 16 KiB, quindi niente OTA |
 | `GET /version` | versione del programma |
 
 Configurazione con variabili d'ambiente: `PORT` (9099), `DATA_DIR` (`/home/pi/data`),
 `WORK_DIR` (cartella corrente), `APIKEY_FILE`
 (`/home/pi/Cronotermo/openweathermap_apikey.txt`: prima riga API key, seconda la città).
+`ALERT_MINUTES` (30; 0 = mai): avviso su Telegram quando un sensore non manda dati da
+tanti minuti, e di nuovo quando ricomincia (solo per i sensori che stavano mandando dati:
+uno già fermo all'avvio del server resta zitto). Token e chat (`TELEGRAM_TOKEN`,
+`TELEGRAM_CHAT_ID`) dal file `TELEGRAM_CONFIG`, preso dall'ambiente o da `update.env`
+nella cartella di lavoro, come per gli script di aggiornamento.
 Log: `RUST_LOG=cronotermo=debug`.
 
 ## Sviluppo

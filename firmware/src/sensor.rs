@@ -1,5 +1,6 @@
 //! Gestione del sensore nel tempo: lo cerca finché non c'è, lo reinizializza dopo
 //! `MAX_ERRORS` letture fallite di fila e tiene aggiornato lo stato per la pagina web.
+//! Ogni ricerca comincia con il comando di reset del BME280 (src/bme280.rs).
 //! Lo sblocco del bus I²C (9 impulsi su SCL + STOP) lo fa già esp-hal dopo un timeout.
 
 use alloc::format;
@@ -85,7 +86,7 @@ impl<I: I2c> Sensor<I> {
         let State::Absent(i2c) = core::mem::replace(&mut self.state, State::Moving) else {
             return true;
         };
-        match Bme280::probe(i2c) {
+        match Bme280::probe(i2c, |ms| Delay.delay_ms(ms)) {
             Ok(dev) => {
                 let desc = format!("{} (0x{:02x})", dev.model(), dev.address());
                 info!("sensore {desc} trovato");

@@ -13,6 +13,9 @@ Environment=PORT=9099
 Environment=DATA_DIR=/home/pi/data
 Environment=WORK_DIR=/home/pi/cronotermo-rs/work
 Environment=APIKEY_FILE=/home/pi/Cronotermo/openweathermap_apikey.txt
+# avviso su Telegram se un sensore non manda dati da tanti minuti (0 = mai); token e chat
+# dal TELEGRAM_CONFIG di update.env (oppure Environment=TELEGRAM_CONFIG=...)
+Environment=ALERT_MINUTES=30
 Restart=on-failure
 RestartSec=5
 

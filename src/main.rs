@@ -11,9 +11,11 @@
 //!   orario e valori sotto il mouse; si ricarica da sola ogni minuto
 //! - `GET  /version` → versione del programma (usata da `tools/install-release.sh`)
 //! - `GET|POST /sensore/<zona>/...` → pagina web del sensore, attraverso il Pi (src/proxy.rs)
+//! - avviso su Telegram quando un sensore smette di mandare dati (src/alerts.rs)
 //! - `GET  /` → `/plot`; `/manifest.webmanifest` e le icone per installarla come app sul
 //!   telefono (Aggiungi a schermata Home)
 
+mod alerts;
 mod config;
 mod devices;
 mod plot;
@@ -247,7 +249,7 @@ async fn plot_page(State(st): State<Arc<AppState>>, Query(params): Query<Vec<(St
         let data_dir = &st2.config.data_dir;
         // stato dei dispositivi: sempre quello di adesso, anche guardando un giorno passato
         let now = Local::now();
-        let mut list = devices::status(data_dir, &zones, now);
+        let mut list = devices::status(data_dir, &zones, now, day);
         for d in &mut list {
             d.firmware = firmware.get(&d.name).cloned();
             d.page = addresses.contains(&d.name);
@@ -424,6 +426,14 @@ async fn main() -> std::io::Result<()> {
 
     if let Some(w) = weather {
         tokio::spawn(weather::run(state.clone(), w));
+    }
+    let alert_minutes = state.config.alert_minutes;
+    match alerts::Telegram::from_env() {
+        Some(_) if alert_minutes == 0 => tracing::info!("avvisi Telegram disabilitati (ALERT_MINUTES=0)"),
+        Some(t) => {
+            tokio::spawn(alerts::run(state.clone(), t, Duration::minutes(alert_minutes)));
+        }
+        None => tracing::info!("avvisi Telegram disabilitati: manca la configurazione (TELEGRAM_CONFIG)"),
     }
 
     let listener = tokio::net::TcpListener::bind(addr).await?;

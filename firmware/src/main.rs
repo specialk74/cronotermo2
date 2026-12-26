@@ -13,6 +13,8 @@
 //!
 //! Senza sensore non invia nulla (per non sporcare i dati della zona), ma ogni ciclo
 //! controlla comunque il collegamento con `GET /version`.
+//!
+//! Se si blocca, o non riesce a inviare per 15 minuti, si riavvia da solo (src/watchdog.rs).
 
 #![no_std]
 #![no_main]
@@ -32,6 +34,7 @@ mod config;
 mod http;
 mod sensor;
 mod status;
+mod watchdog;
 mod web;
 
 use alloc::format;
@@ -46,6 +49,7 @@ use esp_hal::clock::CpuClock;
 use esp_hal::gpio::{Level, Output, OutputConfig};
 use esp_hal::i2c::master::{Config as I2cConfig, I2c};
 use esp_hal::rng::Rng;
+use esp_hal::rtc_cntl::Rtc;
 use esp_hal::time::Rate;
 use esp_hal::timer::timg::TimerGroup;
 use esp_radio::wifi::sta::StationConfig;
@@ -77,6 +81,13 @@ async fn main(spawner: Spawner) -> ! {
 
     let timg0 = TimerGroup::new(peripherals.TIMG0);
     esp_rtos::start(timg0.timer0, peripherals.FROM_CPU_INTR0);
+
+    let boot = watchdog::boot_reason();
+    status::update(|st| st.boot = boot);
+    info!("avvio: {boot}");
+    let mut rtc = Rtc::new(peripherals.RTC_TIMER);
+    watchdog::start(&mut rtc);
+    spawner.spawn(watchdog::watchdog_task(rtc).expect("task watchdog"));
 
     // parametri: salvati in flash dalla pagina web, altrimenti quelli di device.env
     let mut flash = FlashStorage::new(peripherals.FLASH);
@@ -126,6 +137,7 @@ async fn main(spawner: Spawner) -> ! {
     // senza server non si misura, ma la pagina web resta raggiungibile per correggerlo
     let Some(server) = cfg.server_addr().or_else(|| factory.server_addr()) else {
         error!("SERVER non valido (atteso IP:porta): correggilo dalla pagina web o da device.env");
+        watchdog::no_sends_expected();
         loop {
             Timer::after(Duration::from_secs(3600)).await;
         }
@@ -154,6 +166,7 @@ async fn main(spawner: Spawner) -> ! {
                     Ok(r) if r.status == 200 => {
                         info!("inviata: {}", r.body.trim());
                         sent(true, String::from("OK"));
+                        watchdog::sent_ok();
                         blink(&mut led).await;
                     }
                     Ok(r) => {
