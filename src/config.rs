@@ -96,6 +96,12 @@ impl Config {
         Config { port, data_dir, work_dir, zone, weather, online_minutes, alert_minutes }
     }
 
+    /// La zona della temperatura esterna (OpenWeatherMap), se il meteo è configurato.
+    pub fn outdoor(&self) -> Option<Zona> {
+        let city = self.weather.as_ref()?.city.as_str();
+        self.zone.iter().find(|z| z.luogo == city).cloned()
+    }
+
     /// Le zone con un dispositivo (tutte tranne il meteo).
     pub fn devices(&self) -> Vec<Zona> {
         let city = self.weather.as_ref().map(|w| w.city.as_str());

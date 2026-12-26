@@ -3,6 +3,9 @@
 //! giornaliero (di oggi o di ieri, a cavallo della mezzanotte): vale anche subito dopo un
 //! riavvio del server.
 //!
+//! Dopo i sensori c'è la scheda della temperatura esterna (OpenWeatherMap, `outdoor`), con
+//! il nome della città al posto della versione e senza pressione.
+//!
 //! Sotto la lettura attuale ci sono la minima e la massima della giornata mostrata nel
 //! grafico (oggi o un giorno passato), con l'ora in cui sono state misurate.
 //!
@@ -34,6 +37,8 @@ pub struct DeviceStatus {
     /// giorno mostrato nel grafico, e la sua temperatura minima e massima (se ci sono dati)
     pub range_day: NaiveDate,
     pub range: Option<DayRange>,
+    /// temperatura esterna da OpenWeatherMap (`name` è la città), non un sensore
+    pub outdoor: bool,
 }
 
 /// Temperatura minima e massima di un giorno, con l'ora: la prima volta che è stata
@@ -203,6 +208,7 @@ pub fn status(data_dir: &Path, zones: &[Zona], now: DateTime<Local>, day: DateTi
                 page: false,
                 range_day: day.date_naive(),
                 range,
+                outdoor: false,
             }
         })
         .collect()
@@ -222,23 +228,29 @@ pub fn html(list: &[DeviceStatus], now: DateTime<Local>, window: Duration, serve
         };
         let (class, state) = if online { ("on", "connesso") } else { ("off", "non connesso") };
         let version = match &d.firmware {
+            _ if d.outdoor => format!(r#"<span class="ver">{}</span>"#, esc(&d.name)),
             Some(Firmware::Version(v)) => format!(r#"<span class="ver">{}</span>"#, esc(v)),
             Some(Firmware::Old) => r#"<span class="ver">NodeMCU</span>"#.to_string(),
             None => String::new(),
         };
         let values = match &d.reading {
             Some(r) => {
-                let pressure = r.pressure.map(|p| format!("{p:.1} hPa")).unwrap_or_else(|| "– hPa".into());
+                let pressure = match r.pressure {
+                    _ if d.outdoor => String::new(),
+                    Some(p) => format!(r#"<div class="press">{p:.1} hPa</div>"#),
+                    None => r#"<div class="press">– hPa</div>"#.to_string(),
+                };
                 let when = if r.at.date() == now.date_naive() {
                     format!("alle {}", r.at.format("%H:%M"))
                 } else {
                     format!("il {}", r.at.format("%d/%m alle %H:%M"))
                 };
                 format!(
-                    r#"<div class="temp">{:.1} °C</div><div class="press">{pressure}</div><div class="when">{when}</div>"#,
+                    r#"<div class="temp">{:.1} °C</div>{pressure}<div class="when">{when}</div>"#,
                     r.temperature
                 )
             }
+            None if d.outdoor => r#"<div class="temp none">– °C</div>"#.to_string(),
             None => r#"<div class="temp none">– °C</div><div class="press">– hPa</div>"#.to_string(),
         };
         let range = range_html(d, now.date_naive());
@@ -250,7 +262,7 @@ pub fn html(list: &[DeviceStatus], now: DateTime<Local>, window: Duration, serve
         h.push_str(&format!(
             r#"<div class="device{}" title="{state} ({title})"><div class="name"><span class="led {class}"></span>{}{version}</div>{values}{range}{link}</div>"#,
             if online { "" } else { " stale" },
-            esc(&d.name)
+            if d.outdoor { "Esterno".to_string() } else { esc(&d.name) }
         ));
     }
     h.push_str(&format!(r#"<div class="server">Raspberry Pi <span class="ver">{}</span></div>"#, esc(server_version)));
@@ -345,6 +357,20 @@ mod tests {
         assert!(past[0].range.is_none());
         let label = (now - Duration::days(3)).format("min / max %d/%m/%Y").to_string();
         assert!(html(&past, now, window, "x").contains(&label));
+        // temperatura esterna: "Esterno" con la città, senza pressione
+        std::fs::write(
+            storage::day_file_path(&dir, "Torino", &now),
+            format!("1,Data\n5.79,{day} 06:10\n6.7,{day} 09:00\n"),
+        )
+        .unwrap();
+        let city = Zona { luogo: "Torino".into(), colonna: "1".into(), pressione: None };
+        let mut ext = status(&dir, &[city], now, now);
+        ext[0].outdoor = true;
+        let h = html(&ext, now, window, "x");
+        assert!(h.contains(r#"<span class="led on"></span>Esterno<span class="ver">Torino</span>"#));
+        assert!(h.contains(r#"<div class="temp">6.7 °C</div><div class="when">alle 09:00</div>"#));
+        assert!(h.contains(r#"<span class="lo">▼ 5.8 °C</span> <span class="at">06:10</span>"#));
+        assert!(!h.contains("hPa"));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

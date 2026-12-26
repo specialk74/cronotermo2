@@ -254,6 +254,12 @@ async fn plot_page(State(st): State<Arc<AppState>>, Query(params): Query<Vec<(St
             d.firmware = firmware.get(&d.name).cloned();
             d.page = addresses.contains(&d.name);
         }
+        // temperatura esterna (OpenWeatherMap): stessa scheda, dopo i sensori
+        if let Some(z) = st2.config.outdoor() {
+            let mut outdoor = devices::status(data_dir, &[z], now, day);
+            outdoor.iter_mut().for_each(|d| d.outdoor = true);
+            list.extend(outdoor);
+        }
         let side = devices::html(&list, now, Duration::minutes(st2.config.online_minutes), VERSION);
         let read = |luogo: &str| -> std::io::Result<Option<storage::DayFile>> {
             let path = storage::day_file_path(data_dir, luogo, &day);
