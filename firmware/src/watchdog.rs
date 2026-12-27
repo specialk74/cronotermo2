@@ -7,7 +7,8 @@
 //!   capo con Wi-Fi, rete, bus I²C e sensore. Vale anche quando il Pi è spento o il sensore
 //!   manca: riavviarsi ogni 15 minuti non fa danni.
 //!
-//! Il motivo dell'ultimo riavvio compare nella pagina web ([`boot_reason`]). Per distinguere
+//! Il motivo dell'ultimo riavvio compare nella pagina web ([`boot_reason`]) e nel registro
+//! dei riavvii in flash (src/bootlog.rs). Per distinguere
 //! il riavvio di questo modulo dagli altri riavvii software (OTA, parametri) si lascia un
 //! segno nella RAM RTC, che resta valida durante un riavvio software.
 
@@ -58,13 +59,17 @@ pub fn start(rtc: &mut Rtc<'_>) {
 }
 
 #[embassy_executor::task]
-pub async fn watchdog_task(mut rtc: Rtc<'static>) {
+pub async fn watchdog_task(mut rtc: Rtc<'static>, flash: &'static crate::bootlog::SharedFlash) {
     loop {
         rtc.rwdt.feed();
         let last = critical_section::with(|cs| LAST_OK.borrow(cs).get());
         let idle = Instant::now().as_secs().saturating_sub(last);
         if idle >= NO_SEND_LIMIT_SECS {
             warn!("watchdog: nessun invio riuscito da {} min, riavvio", idle / 60);
+            // ultimo segno di vita nel registro, se la flash è libera (non aspetto: devo riavviare)
+            if let Ok(mut f) = flash.try_lock() {
+                crate::bootlog::mark(&mut f);
+            }
             // SAFETY: un solo scrittore (questo task), subito prima del riavvio
             unsafe { (&raw mut RESTART_MARK).write_volatile(MARK_NO_SEND) };
             Timer::after(Duration::from_millis(200)).await;
@@ -74,30 +79,70 @@ pub async fn watchdog_task(mut rtc: Rtc<'static>) {
     }
 }
 
-/// Perché il chip si è (ri)avviato, in parole; da chiamare una volta all'avvio (cancella il
-/// segno lasciato da questo modulo).
-pub fn boot_reason() -> &'static str {
+/// Perché il chip si è avviato. Il numero è quello salvato nel registro dei riavvii
+/// (src/bootlog.rs): non cambiarlo.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum Reason {
+    PowerOn = 1,
+    Watchdog = 2,
+    NoSend = 3,
+    Brownout = 4,
+    Software = 5,
+    Other = 6,
+}
+
+impl Reason {
+    pub fn from_code(code: u8) -> Self {
+        [Self::PowerOn, Self::Watchdog, Self::NoSend, Self::Brownout, Self::Software]
+            .into_iter()
+            .find(|r| *r as u8 == code)
+            .unwrap_or(Self::Other)
+    }
+
+    pub fn text(self) -> &'static str {
+        match self {
+            Self::PowerOn => "accensione",
+            Self::Watchdog => "watchdog: programma bloccato",
+            Self::NoSend => "automatico: nessun invio riuscito per 15 min",
+            Self::Brownout => "calo di tensione",
+            Self::Software => "software (aggiornamento o parametri)",
+            Self::Other => "altro",
+        }
+    }
+}
+
+/// Istante dell'ultimo invio riuscito, in secondi dall'avvio.
+pub fn last_ok() -> Option<u64> {
+    let t = critical_section::with(|cs| LAST_OK.borrow(cs).get());
+    (t != 0 && t != u64::MAX).then_some(t)
+}
+
+/// Perché il chip si è (ri)avviato, e il codice del chip; da chiamare una volta all'avvio
+/// (cancella il segno lasciato da questo modulo).
+pub fn boot_reason() -> (Reason, u8) {
     // SAFETY: letto e cancellato all'avvio, prima che parta il task che lo scrive
     let mark = unsafe { (&raw const RESTART_MARK).read_volatile() };
     unsafe { (&raw mut RESTART_MARK).write_volatile(0) };
     let reason = esp_hal::system::reset_reason();
+    let raw = reason.map_or(0xFF, |r| r as usize as u8);
     let name = alloc::format!("{reason:?}").to_ascii_lowercase();
-    describe(mark == MARK_NO_SEND, &name)
+    (describe(mark == MARK_NO_SEND, &name), raw)
 }
 
 /// `name`: il nome del motivo dato dal chip (le varianti cambiano tra ESP32 ed ESP32-C3).
-fn describe(no_send_mark: bool, name: &str) -> &'static str {
+fn describe(no_send_mark: bool, name: &str) -> Reason {
     if name.contains("wdt") {
-        "watchdog: programma bloccato"
+        Reason::Watchdog
     } else if name.contains("sw") && no_send_mark {
-        "automatico: nessun invio riuscito per 15 min"
+        Reason::NoSend
     } else if name.contains("brownout") {
-        "calo di tensione"
+        Reason::Brownout
     } else if name.contains("poweron") {
-        "accensione"
+        Reason::PowerOn
     } else if name.contains("sw") {
-        "software (aggiornamento o parametri)"
+        Reason::Software
     } else {
-        "altro"
+        Reason::Other
     }
 }

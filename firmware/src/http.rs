@@ -72,6 +72,15 @@ pub async fn request<'b>(
         .and_then(|s| s.get(2..5))
         .and_then(|s| s.parse().ok())
         .ok_or(Error::BadResponse)?;
-    let body = text.split_once("\r\n\r\n").map(|(_, b)| b).unwrap_or("");
+    let (head, body) = text.split_once("\r\n\r\n").unwrap_or((text, ""));
+    // il sensore non ha un orologio: l'ora la dà il Pi (serve al registro dei riavvii)
+    if let Some(t) = head
+        .lines()
+        .filter_map(|l| l.split_once(':'))
+        .find(|(k, _)| k.eq_ignore_ascii_case("date"))
+        .and_then(|(_, v)| crate::bootlog::parse_http_date(v.trim()))
+    {
+        crate::bootlog::set_time(t);
+    }
     Ok(Response { status, body })
 }

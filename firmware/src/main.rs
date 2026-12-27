@@ -30,6 +30,7 @@ compile_error!("Scegli una sola scheda: --features esp32 oppure --features esp32
 compile_error!("Scegli la scheda: cargo +esp esp32 oppure cargo c3 (vedi .cargo/config.toml)");
 
 mod bme280;
+mod bootlog;
 mod config;
 mod http;
 mod sensor;
@@ -73,6 +74,10 @@ async fn main(spawner: Spawner) -> ! {
     esp_println::logger::init_logger_from_env();
 
     let peripherals = esp_hal::init(esp_hal::Config::default().with_cpu_clock(CpuClock::max()));
+    // esp_hal::init spegne il watchdog del bootloader: lo riaccendo subito, così anche un blocco
+    // durante l'avvio fa ripartire il chip
+    let mut rtc = Rtc::new(peripherals.RTC_TIMER);
+    watchdog::start(&mut rtc);
 
     #[cfg(feature = "esp32")]
     esp_alloc::heap_allocator!(#[esp_hal::ram(reclaimed)] size: 98768);
@@ -82,18 +87,20 @@ async fn main(spawner: Spawner) -> ! {
     let timg0 = TimerGroup::new(peripherals.TIMG0);
     esp_rtos::start(timg0.timer0);
 
-    let boot = watchdog::boot_reason();
-    status::update(|st| st.boot = boot);
-    info!("avvio: {boot}");
-    let mut rtc = Rtc::new(peripherals.RTC_TIMER);
-    watchdog::start(&mut rtc);
-    spawner.spawn(watchdog::watchdog_task(rtc).expect("task watchdog"));
+    let (reason, raw_reason) = watchdog::boot_reason();
+    status::update(|st| st.boot = reason.text());
+    info!("avvio: {}", reason.text());
 
     // parametri: salvati in flash dalla pagina web, altrimenti quelli di device.env
     // il driver di esp-hal tiene fermi gli interrupt durante le scritture: sull'ESP32 un
     // interrupt del Wi-Fi a metà scrittura bloccherebbe il chip
     let mut flash = Flash::new(peripherals.FLASH, FlashConfig::default()).expect("flash");
     let config::Loaded { cfg, factory, from_page, factory_saved } = config::load(&mut flash);
+    bootlog::init(&mut flash, reason, raw_reason);
+    static FLASH: StaticCell<bootlog::SharedFlash> = StaticCell::new();
+    let flash: &'static bootlog::SharedFlash = FLASH.init(embassy_sync::mutex::Mutex::new(flash));
+    spawner.spawn(watchdog::watchdog_task(rtc, flash).expect("task watchdog"));
+    spawner.spawn(bootlog::bootlog_task(flash).expect("task registro riavvii"));
     static CONFIG: StaticCell<Config> = StaticCell::new();
     let cfg: &'static Config = CONFIG.init(cfg);
     info!(

@@ -3,6 +3,7 @@
 //!   GET  /                    pagina con lo stato e i parametri modificabili
 //!   POST /config              salva i parametri (modulo della pagina, serve il token) e riavvia
 //!   POST /reset               torna ai parametri di fabbrica (serve il token) e riavvia
+//!   GET  /boots               registro dei riavvii (src/bootlog.rs), una riga per avvio
 //!   GET  /version             "cronotermo-sensore <versione> <zona> <slot> <chip> <intervallo>"
 //!   POST /ota?token=<TOKEN>   corpo: l'immagine dell'app (`espflash save-image`, non --merge)
 //!   POST /rollback?token=     torna al firmware dell'altro slot (quello di prima) e riavvia
@@ -55,15 +56,18 @@ struct Ctx<'a> {
 }
 
 #[embassy_executor::task]
-pub async fn web_task(stack: Stack<'static>, mut flash: FlashStorage<'static>, cfg: &'static Config, from_page: bool, factory_saved: bool) {
+pub async fn web_task(stack: Stack<'static>, shared: &'static crate::bootlog::SharedFlash, cfg: &'static Config, from_page: bool, factory_saved: bool) {
     let mut pt_buf = [0u8; partitions::PARTITION_TABLE_MAX_LEN];
 
+    // il firmware nuovo è valido quando è in rete; fino ad allora la flash resta libera per il
+    // registro dei riavvii
+    stack.wait_config_up().await;
+    let mut flash = shared.lock().await;
     let slot = match OtaUpdater::new(&mut flash, &mut pt_buf) {
         Ok(mut ota) => {
             let slot = ota.selected_partition().map(|s| alloc::format!("{s:?}")).unwrap_or_else(|_| "?".into());
             let state = ota.current_ota_state();
             info!("OTA: in esecuzione dallo slot {slot}, stato {state:?}");
-            stack.wait_config_up().await;
             if matches!(state, Ok(OtaImageState::New | OtaImageState::PendingVerify)) {
                 match ota.set_current_ota_state(OtaImageState::Valid) {
                     Ok(()) => info!("OTA: firmware nuovo in rete, segnato come valido"),
@@ -75,10 +79,10 @@ pub async fn web_task(stack: Stack<'static>, mut flash: FlashStorage<'static>, c
         Err(e) => {
             // tabella delle partizioni senza slot OTA (firmware flashato senza partitions.csv)
             warn!("OTA non disponibile ({e:?}): riflasha via USB con `cargo c3` / `cargo +esp esp32`");
-            stack.wait_config_up().await;
             "nessuno".into()
         }
     };
+    drop(flash);
     let ctx = Ctx { cfg, from_page, factory_saved, slot, stack };
 
     let mut rx = [0u8; 2048];
@@ -91,7 +95,14 @@ pub async fn web_task(stack: Stack<'static>, mut flash: FlashStorage<'static>, c
             Timer::after(Duration::from_secs(1)).await;
             continue;
         }
-        match handle(&mut socket, &mut flash, &mut pt_buf, &mut buf, &ctx).await {
+        let mut flash = shared.lock().await;
+        let reply = handle(&mut socket, &mut flash, &mut pt_buf, &mut buf, &ctx).await;
+        if matches!(reply, Ok(Reply::Reboot(..))) {
+            // ultimo segno di vita, così il registro dice fino a quando ha funzionato
+            crate::bootlog::mark(&mut flash);
+        }
+        drop(flash);
+        match reply {
             Ok(Reply::Text(m)) => respond(&mut socket, "200 OK", "text/plain", &m).await,
             Ok(Reply::Html(m)) => respond(&mut socket, "200 OK", "text/html", &m).await,
             Ok(Reply::Reboot(kind, m)) => {
@@ -157,6 +168,9 @@ async fn handle(
 
     match (method, path) {
         ("GET", "/") => Ok(Reply::Html(page(ctx, None, None))),
+        ("GET", "/boots") => Ok(Reply::Text(
+            crate::bootlog::rows().iter().map(|r| alloc::format!("{}\t{}\t{}\t{}\n", r[0], r[1], r[2], r[3])).collect(),
+        )),
         ("GET", "/version") => Ok(Reply::Text(alloc::format!(
             "cronotermo-sensore {} {} {} {} {}\n",
             config::VERSION,
@@ -355,6 +369,18 @@ fn page(ctx: &Ctx<'_>, form: Option<&[(String, String)]>, message: Option<&str>)
         );
     });
     let _ = write!(h, "</table>");
+
+    // registro dei riavvii
+    let _ = write!(h, "<h2>Ultimi avvii</h2><table class=\"boots\">");
+    for [n, when, reason, life] in crate::bootlog::rows() {
+        let _ = write!(h, "<tr><td>n. {n} &middot; {}</td><td>{}<br><span class=\"note\">{}</span></td></tr>", esc(&when), esc(&reason), esc(&life));
+    }
+    let _ = write!(
+        h,
+        "</table><p class=\"note\">Segni di vita ogni {} min. Se tra l'ultimo segno di vita di un avvio e \
+l'avvio dopo non c'è niente, il firmware non è partito: corrente mancata, oppure blocco all'accensione.</p>",
+        crate::bootlog::ALIVE_EVERY_SECS / 60
+    );
 
     // modulo
     let _ = write!(h, "<h2>Parametri</h2><form method=\"post\" action=\"/config\">");

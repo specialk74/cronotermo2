@@ -59,13 +59,23 @@ grafico che un valore falso) e controlla solo il collegamento con il Pi:
 Riavvii automatici (src/watchdog.rs), dopo il blackout del 23/12/2026 che ha lasciato la
 Cantina muta finché non è stata spenta e riaccesa:
 
-- **watchdog hardware** (RWDT): se il programma si blocca per 60 s il chip si riavvia;
+- **watchdog hardware** (RWDT): se il programma si blocca per 60 s il chip si riavvia. È
+  acceso subito dopo `esp_hal::init` (che spegne quello del bootloader), quindi copre anche
+  l'avvio;
 - **nessun invio riuscito al Pi per 15 minuti** (anche dall'accensione): riavvio software,
   che riparte da capo con Wi-Fi, rete, I²C e sensore. Succede anche con il Pi spento o il
   sensore scollegato (un riavvio ogni 15 minuti, senza danni); non succede se manca
   l'indirizzo del server, per non interrompere chi lo corregge dalla pagina;
 - la pagina web mostra il motivo dell'ultimo riavvio (accensione, calo di tensione,
   watchdog, nessun invio, aggiornamento o parametri).
+
+Registro dei riavvii (src/bootlog.rs), nel terzo settore della partizione `nvs`: resta anche
+dopo uno spegni-e-riaccendi. Per gli ultimi 10 avvii tiene numero, motivo, versione del
+firmware, ora dell'avvio e fino a quando ha funzionato (un segno di vita ogni 10 minuti e
+prima di ogni riavvio voluto, con l'ultimo invio riuscito). L'ora viene dall'intestazione
+`Date` delle risposte del Pi. Si vede nella pagina web ("Ultimi avvii") e in `GET /boots`.
+Se dopo l'ultimo segno di vita di un avvio non c'è niente fino all'avvio dopo, il firmware non
+è proprio partito: corrente mancata, oppure blocco all'accensione (bootloader, alimentatore).
 
 ## Compilare e flashare
 
